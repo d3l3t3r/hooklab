@@ -844,9 +844,7 @@ WEB_BUILD = ROOT / "web-app" / "dist"
 def index():
     page = WEB_BUILD / "index.html"
     if not page.is_file():
-        page = ROOT / "web" / "index.html"
-    if not page.is_file():
-        raise HTTPException(404, "Pagina HookLab lipsește.")
+        raise HTTPException(503, "Buildul HookLab lipsește. Rulează pnpm --dir web-app build.")
     return FileResponse(page, media_type="text/html", headers={"Cache-Control": "no-cache"})
 
 

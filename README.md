@@ -47,7 +47,7 @@ Fiecare om modifică **doar fișierele lui**. Așa nu apar conflicte în Git.
 | `app/captions.py` | `make_captions(lyrics_text, language, vibe=None, artist="", title="")` | Sorin | Corporate |
 | `app/server.py` | aplicația FastAPI | Eduard | Mac Intel |
 | `app/pipeline.py` | `run_job(job_id)` | Eduard | Mac Intel |
-| `web/index.html` | pagina | Sorin | Corporate |
+| `web-app/src/` | interfața React | Sorin | Corporate |
 | `docs/documentatie_tehnica.html` + `.pdf`, `docs/ghid_utilizator.html` + `.pdf` | documentația (secțiunea 14) | Sorin | Corporate |
 | `assets/*.md`, `assets/*.json`, `assets/*.txt`, `assets/*.csv`, `docs/descriere_juriu.md` | stilul, textele de rezervă, refrenele, creditele, descrierea pentru juriu | Andrei | M1 |
 | `assets/brand/`, `docs/design_pagina_*.png` | logo-ul și machetele paginii (vin gata în kit, nu se modifică) | – | – |
@@ -196,7 +196,7 @@ Pentru fiecare clip, `clip_XX_credits.txt` conține: piesa (artist, titlu), fund
 | `GET /demo` | – | jobul din `backup/demo1/job.json`, cu căile rescrise spre `backup/demo1/` |
 | `GET /demo/zip` | – | ZIP din `backup/demo1/` |
 | `GET /fake_job.json` | – | biletul de exemplu |
-| `GET /` | – | `web/index.html` |
+| `GET /` | – | frontendul React din `web-app/dist/index.html` |
 | `/fonts/...` | – | fișierele din `assets/fonts/` (pagina își ia de aici Montserrat, fără internet) |
 | `/brand/...` | – | fișierele din `assets/brand/` (logo-ul) |
 | `/outputs/...`, `/backup/...` | – | fișierele, `.mp4` ca `video/mp4` și `.mp3` ca `audio/mpeg`, **cu suport pentru cereri Range (206)** |
@@ -215,7 +215,7 @@ Pentru fiecare clip, `clip_XX_credits.txt` conține: piesa (artist, titlu), fund
 - `HOOKLAB_PRELOAD=1`: la pornire se apelează `lyrics.load_model()`, ca primul job să nu aștepte încărcarea Whisper. Implicit e oprit. Pentru demo, pornește serverul fără `--reload`, așteaptă pornirea Uvicorn și rulează o generare de încălzire înainte de prezentare. Preîncărcarea evită costul încărcării modelului în primul job. Rularea de încălzire verifică și transcrierea, sursele video și randarea pe acel laptop.
 - Dacă un clip eșuează, celelalte merg mai departe. Eroarea completă ajunge în `outputs/<job_id>/error.log`.
 
-### 8.3 Pagina (`web/index.html`)
+### 8.3 Interfața HookLab
 
 **Machetele** sunt în `docs/design_pagina_laptop.png` și `docs/design_pagina_telefon.png`. Pagina se face **după ele** (Claude Code poate citi imagini). Stilul e cel al HACKSTAGE și Global Records: negru, auriu, Montserrat Black, etichete monospace.
 
@@ -329,7 +329,7 @@ Aplicația se deschide în browser la `http://localhost:8000`.
 
 ### Frontend React
 
-Serverul FastAPI servește buildul Vite din `web-app/dist/` la `/` și `/web-app/`. React gestionează interfața animată din `web-app/src/`, cu Motion, Tailwind CSS v4 și componente shadcn/ui. Formularul, playerul, editarea versurilor și Istoricul folosesc fluxul comun din `web/index.html`, pe care Vite îl include în build. Fișierul HTML rămâne disponibil și ca rezervă pentru pornirea serverului fără build.
+Serverul FastAPI servește buildul Vite din `web-app/dist/` la `/` și `/web-app/`. Formularul și previzualizările sunt în `web-app/src/components/generation.jsx`, editorul de versuri și decuparea în `lyrics.jsx`, iar Istoricul și chatul Claude în `history.jsx`. React lucrează direct cu API-ul FastAPI. Buildul folosește Vite, Tailwind CSS v4, Motion și componente shadcn/ui.
 
 Pe Gaming, buildul compilat vine odată cu `git pull --ff-only origin main`. Repornește Uvicorn și deschide `http://localhost:8000/`. Node și pnpm sunt necesare pentru dezvoltare frontend. Pentru modificări, folosește Node 22.12+ și pnpm, apoi din rădăcina repository-ului:
 
@@ -338,7 +338,7 @@ pnpm --dir web-app install --frozen-lockfile
 pnpm --dir web-app build
 ```
 
-Pentru dezvoltare cu actualizare automată, pornește FastAPI pe portul 8000 și rulează `pnpm --dir web-app dev`. Deschide adresa `/web-app/` afișată de Vite. Atunci când schimbi frontendul sau `web/index.html`, construiește din nou buildul și include `web-app/dist/` în commit.
+Pentru dezvoltare cu actualizare automată, pornește FastAPI pe portul 8000 și rulează `pnpm --dir web-app dev`. Deschide adresa `/web-app/` afișată de Vite. Atunci când schimbi frontendul, construiește din nou buildul și include `web-app/dist/` în commit.
 
 **Verificare pe Gaming după actualizare:** rulează `git fetch origin` și `git pull --ff-only origin main` în folderul Hooklab. Repornește serverul din acel folder. Verifică `ffmpeg -version`, `ffprobe -version` și `python -c "import faster_whisper"` în mediul virtual folosit pentru Uvicorn. Păstrează fundalurile MP4 în `assets/backgrounds/` și fonturile din kit în `assets/fonts/`. Pentru Stock online, configurează `PEXELS_API_KEY` în mediul serverului sau în fișierul local `.env`.
 
@@ -360,7 +360,7 @@ Pentru dezvoltare cu actualizare automată, pornește FastAPI pe portul 8000 și
 hooklab/
   README.md, START_AICI.md, fake_job.json, requirements*.txt, .gitignore, .env.example
   app/       codul Python (nu există până pe 12 decembrie)
-  web/       index.html (nu există până pe 12 decembrie)
+  web-app/   sursele React, lockfile-ul și buildul dist/
   assets/    style.md, pov_texts.json, fallback_captions.json, chorus.txt, credits.csv   (în Git)
              brand/ (logo-ul, în Git)
              backgrounds/<vibe>/, songs/, fonts/                                        (doar pe stick, nu în Git)
