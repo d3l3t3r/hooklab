@@ -1,13 +1,12 @@
 """Export vertical Hooklab clips with FFmpeg."""
 
 import argparse
-from functools import lru_cache
 import json
 import os
 from pathlib import Path
 import random
-import re
 import subprocess
+from threading import Lock
 from tempfile import NamedTemporaryFile
 from textwrap import wrap
 
@@ -30,18 +29,57 @@ POV_STYLE = (
 )
 
 
-def _run(*args):
-    return subprocess.run(args, cwd=ROOT, capture_output=True, text=True,
-                          encoding="utf-8", errors="replace", check=True).stdout
+PROBE_TIMEOUT = 30
+RENDER_TIMEOUT = 180
+_ENCODER_LOCK = Lock()
+_encoder = None
 
 
-@lru_cache(maxsize=1)
+def _run(*args, timeout=None):
+    timeout = timeout or (PROBE_TIMEOUT if args[0] == "ffprobe" else RENDER_TIMEOUT)
+    try:
+        return subprocess.run(args, cwd=ROOT, capture_output=True, text=True,
+                              encoding="utf-8", errors="replace", check=True, timeout=timeout).stdout
+    except subprocess.TimeoutExpired as error:
+        raise ValueError(f"{args[0]} a depășit limita de {timeout} s.") from error
+
+
 def pick_encoder():
-    encoders = _run("ffmpeg", "-hide_banner", "-encoders")
-    for encoder in ("h264_nvenc", "h264_videotoolbox"):
-        if re.search(rf"\b{encoder}\b", encoders):
-            return encoder
-    return "libx264"
+    global _encoder
+    with _ENCODER_LOCK:
+        if _encoder is None:
+            _encoder = "libx264"
+            for candidate in ("h264_nvenc", "h264_videotoolbox"):
+                try:
+                    _run("ffmpeg", "-hide_banner", "-loglevel", "error", "-f", "lavfi",
+                         "-i", "color=black:s=128x128:r=30", "-frames:v", "1",
+                         "-c:v", candidate, "-f", "null", "-", timeout=PROBE_TIMEOUT)
+                except (OSError, ValueError, subprocess.CalledProcessError):
+                    continue
+                _encoder = candidate
+                break
+        return _encoder
+
+
+def encode(command, destination):
+    global _encoder
+    workers = max(1, int(os.getenv("HOOKLAB_WORKERS", "2") or 2))
+    threads = max(1, min(4, (os.cpu_count() or 2) // workers))
+
+    def run(encoder):
+        presets = {"libx264": ["-preset", "veryfast"], "h264_nvenc": ["-preset", "p4", "-rc", "vbr"]}
+        _run(*command, "-c:v", encoder, *presets.get(encoder, ()),
+             "-threads:v", str(threads), *EXPORT_ARGS, str(destination))
+
+    encoder = pick_encoder()
+    try:
+        run(encoder)
+    except subprocess.CalledProcessError:
+        if encoder == "libx264":
+            raise
+        with _ENCODER_LOCK:
+            _encoder = "libx264"
+        run("libx264")
 
 
 def audio_filter(duration):
@@ -180,7 +218,7 @@ def render_clip(job, hook_index, template, out_path, backgrounds, text=None):
             else ["-stream_loop", "-1", "-ss", f"{random.uniform(0, 5):.3f}"]
         )
         command = [
-            "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+            "ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-filter_threads", "2",
             *video_input, "-i", str(backgrounds[0]),
             "-ss", str(start), "-i", str(job["song"]), "-t", str(duration),
             "-map", "0:V:0", "-map", "1:a:0", "-vf", video_filter,
@@ -188,13 +226,7 @@ def render_clip(job, hook_index, template, out_path, backgrounds, text=None):
         ]
         if original:
             command.append("-shortest")
-        encoder = pick_encoder()
-        try:
-            _run(*command, "-c:v", encoder, *EXPORT_ARGS, str(destination))
-        except subprocess.CalledProcessError:
-            if encoder == "libx264":
-                raise
-            _run(*command, "-c:v", "libx264", *EXPORT_ARGS, str(destination))
+        encode(command, destination)
         check_clip(destination, expected_duration=duration if original else None)
     except subprocess.CalledProcessError as error:
         raise RuntimeError(error.stderr.strip() or str(error)) from error

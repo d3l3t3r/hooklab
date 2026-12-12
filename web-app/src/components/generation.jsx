@@ -108,6 +108,7 @@ export function ClipPreview({ clip, job, editable, revise }) {
   }, [selection, kept])
   const url = fileUrl(clip.file)
   const [readyUrl, setReadyUrl] = useState("")
+  const [previewUrl, setPreviewUrl] = useState("")
   const name = templateNamesForClip(clip)
   async function act(path, method, data) {
     setWorking(true); setError("")
@@ -126,11 +127,11 @@ export function ClipPreview({ clip, job, editable, revise }) {
   return <article className="clip">
     <div className="clip-frame">
       <span className="clip-badge">{name}</span>
-      {clip.status === "ok" && url ? <>
-        <video key={url} src={url} controls playsInline preload="metadata" aria-label={name}
+      {clip.status === "ok" && url ? previewUrl === url ? <>
+        <video key={url} src={url} controls playsInline autoPlay preload="metadata" aria-label={name}
           onLoadedMetadata={() => setReadyUrl(url)} onError={() => { setReadyUrl(url); setError("Previzualizarea nu a putut fi redată.") }} />
         {readyUrl !== url && <span className="clip-placeholder loading" role="status">Se încarcă previzualizarea…</span>}
-      </> : <span className={`clip-placeholder ${clip.status === "pending" ? "loading" : ""}`} role="status">
+      </> : <button className="btn primary" type="button" onClick={()=>setPreviewUrl(url)} aria-label={"Previzualizează "+name}>▶ Preview</button> : <span className={`clip-placeholder ${clip.status === "pending" ? "loading" : ""}`} role="status">
         {clip.status === "error" ? clip.error || "Clipul nu a putut fi randat." : clip.status === "ok" ? "Previzualizare indisponibilă pentru clipul simulat." : clip.loading_text || "Așteaptă randarea…"}
       </span>}
     </div>

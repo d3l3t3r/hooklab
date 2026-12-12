@@ -134,14 +134,19 @@ def new_job(job_id, song, lyrics_txt, artist, title, language, vibe, font="monts
 
 def fail(job_id, text):
     """Pune jobul pe 'error' (folosit și de server la o excepție neprinsă)."""
-    try:
-        data = read_job(job_id)
-    except Exception:
-        return
-    data["status"]["step"] = "error"
-    data["status"]["text"] = text
-    data["finished_at"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
-    write_job(job_id, data)
+    with _JOB_LOCK:
+        try:
+            data = read_job(job_id)
+        except (OSError, ValueError):
+            return
+        data["status"].update(step="error", text=text)
+        data["status"].pop("eta_seconds", None)
+        data["finished_at"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        for clip in data.get("clips", []):
+            if clip.get("status") == "pending":
+                clip.update(status="error", error=text)
+                clip.pop("loading_text", None)
+        _write_atomic(job_file(job_id), data)
     history.record(job_id, "error", text)
 
 
@@ -274,7 +279,8 @@ def _credits_text(d, clip, rows):
         lines.append("- Video original încărcat.")
     material = clip.get("stock_material")
     if material:
-        lines.append("- %s | Pexels | %s" % (material["author"] or "Autor Pexels", material["url"]))
+        for item in [material, *material.get("additional", [])]:
+            lines.append("- %s | Pexels | %s" % (item["author"] or "Autor Pexels", item["url"]))
         if material.get("topic"):
             origin = "versuri" if material.get("matched_by") == "lyrics" else "vibe"
             lines.append(f"- Căutare vizuală după {origin}: {material['topic']}")
@@ -419,17 +425,21 @@ def _attach_stock(data, clip, cache):
     if hook.get("lyrics_status") in ("error", "simulated"):
         words = set()
     topic, match = stock.topic_for(words, data["vibe"])
-    if topic not in cache:
+    count = 3 if clip["template"] == "beatcut" else 1
+    key = (topic, count)
+    if key not in cache:
         try:
-            path, material = stock.find_video(topic, job_dir(data["job_id"]) / "stock")
-            cache[topic] = (_rel(path), material, None)
+            cache[key] = stock.find_videos(topic, job_dir(data["job_id"]) / "stock", count,
+                                           search_cache=cache.setdefault("search", {}))
         except stock.StockUnavailable as error:
-            cache[topic] = (None, None, str(error))
-    path, material, error = cache[topic]
-    if error:
-        raise stock.StockUnavailable(error)
-    clip["backgrounds"] = [path] * (5 if clip["template"] == "beatcut" else 1)
-    clip["stock_material"] = {**material, "matched_by": match}
+            cache[key] = error
+    materials = cache[key]
+    if isinstance(materials, stock.StockUnavailable):
+        raise stock.StockUnavailable(str(materials))
+    clip["backgrounds"] = [_rel(path) for path, _ in materials]
+    first = materials[0][1]
+    clip["stock_material"] = {**first, "matched_by": match, "additional": [item[1] for item in materials[1:]]}
+
 
 
 # --------------------------------------------------------------------------
@@ -546,6 +556,7 @@ def _step_lyrics(job, fake):
 
 
 def _step_captions(job, fake, d):
+    started_at = time.monotonic()
     history.record(job.id, "step", "Se scriu caption-urile.", step="captions")
     chosen = d["vibe"] if d["vibe"] in VALID_VIBES else None
     make = _function(job, "captions", "make_captions")
@@ -568,9 +579,16 @@ def _step_captions(job, fake, d):
         x["pov_texts"] = list(res.get("pov_texts", []))
         x["captions_source"] = res.get("source")
     job.update(f)
-    history.record(job.id, "step", "Caption-urile sunt gata.", step="captions")
+    history.record(job.id, "step", "Caption-urile sunt gata.", step="captions",
+                   elapsed_seconds=round(time.monotonic() - started_at, 2), source=res.get("source"))
     if res.get("warning"):
         history.record(job.id, "warning", res["warning"])
+
+
+def propose_clip_repair(job_id, clip, error):
+    local = _library_files(ROOT / "assets/backgrounds", recursive=True) if clip.get("source") == "stock" else []
+    action = "use_library" if local else "retry_clip"
+    history.propose(job_id, action, clip["id"], error, automatic=True)
 
 
 def _step_render(job, fake):
@@ -628,6 +646,8 @@ def _step_render(job, fake):
         history.record(job.id, "clip_ok" if ok else "clip_error",
                        error or ("Clip randat" if render_clip else "Clip simulat"),
                        clip=clip["id"], template=clip["template"], source=clip.get("source"))
+        if not ok:
+            propose_clip_repair(job.id, clip, error)
 
     def work(i):
         c = clips[i]
@@ -651,7 +671,8 @@ def _step_render(job, fake):
         texts = text_pool.submit(_step_captions, job, fake, d)
         # Karaoke and beatcut from local sources can render before the post text.
         early = {i for i, clip in enumerate(clips)
-                 if render_clip and clip["template"] != "pov" and clip["backgrounds"]}
+                 if render_clip and clip["template"] != "pov" and clip["backgrounds"]
+                 and (d["vibe"] in VALID_VIBES or clip["source"] == "original")}
         futures = [pool.submit(work, i) for i in sorted(early)]
         texts.result()
         final = job.snapshot()

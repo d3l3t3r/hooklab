@@ -239,7 +239,7 @@ def _ask_claude(prompt):
             raise TimeoutError("bugetul pentru caption-uri a expirat")
         msg = client.messages.create(
             timeout=remaining,
-            model=MODEL,
+            model=os.getenv("ANTHROPIC_MODEL", MODEL),
             max_tokens=1500,
             messages=[{"role": "user", "content": prompt}],
         )

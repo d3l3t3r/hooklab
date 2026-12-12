@@ -132,16 +132,27 @@ def _video_files(video):
 
 
 def find_video(query, directory):
+    return find_videos(query, directory, 1)[0]
+
+
+def find_videos(query, directory, count, search_cache=None):
     key = os.getenv("PEXELS_API_KEY", "").strip()
     if not key:
         raise StockUnavailable("Stock online indisponibil. Configurează PEXELS_API_KEY pe server.")
     search = build_opener(_NoRedirect())
     media = build_opener(_MediaRedirect())
     attempted = set()
+    selected, selected_ids = [], set()
     download_error = None
+    search_cache = {} if search_cache is None else search_cache
     for portrait in (True, False):
-        for video in rank_videos(_search(search, key, query, portrait), query):
-            if not isinstance(video.get("id"), int):
+        if selected and count > 1:
+            break  # Keep the clips already obtained from the same API response.
+        cache_key = (query, portrait)
+        if cache_key not in search_cache:
+            search_cache[cache_key] = rank_videos(_search(search, key, query, portrait), query)
+        for video in search_cache[cache_key]:
+            if not isinstance(video.get("id"), int) or video["id"] in selected_ids:
                 continue
             files = _video_files(video)
             for item in files[:2]:
@@ -161,8 +172,14 @@ def find_video(query, directory):
                 link = video.get("url")
                 if not isinstance(link, str) or not link.startswith(PEXELS_HOME):
                     link = PEXELS_HOME
-                return path, {"provider": "Pexels", "author": user.get("name", "") if isinstance(user, dict) else "",
-                              "url": link, "topic": query}
+                selected.append((path, {"provider": "Pexels", "author": user.get("name", "") if isinstance(user, dict) else "",
+                                        "url": link, "topic": query}))
+                selected_ids.add(video["id"])
+                break
+            if len(selected) >= count:
+                return selected
+    if selected:
+        return selected
     if download_error:
         raise StockUnavailable("Pexels a găsit clipuri, dar fișierele video nu au putut fi descărcate.") from download_error
     raise StockUnavailable("Pexels nu a găsit un fundal video pentru acest moment.")

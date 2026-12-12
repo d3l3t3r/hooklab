@@ -67,7 +67,7 @@ Fiecare om modifică **doar fișierele lui**. Așa nu apar conflicte în Git.
 | Eroare | `error` | – | – | `status.text`, un mesaj scurt în română |
 
 - `status.text` descrie pasul în română, de exemplu „Se generează clipul 4 din 9”.
-- Karaoke și beatcut pot începe în paralel cu textele când au fundal disponibil local sau din videoclipul original. Cu vibe automat, aceste clipuri folosesc fundalul găsit pentru versuri sau rezerva `party`. Clipurile POV și cele cu fundal Pexels așteaptă rezultatul pasului de texte. Caption-urile sunt atașate tuturor clipurilor fără întreruperea previzualizării.
+- Karaoke și Beatcut pot începe în paralel cu textele pentru videoclipul original sau pentru biblioteca locală când vibe-ul a fost ales manual. Cu vibe automat, variantele din bibliotecă așteaptă vibe-ul ales pentru job. Clipurile locale și cele Pexels continuă în paralel după stabilirea vibe-ului.
 - Dacă și textele vin din rezervă și vibe-ul e `auto`, vibe-ul e `party`.
 - `status.simulated` listează pașii simulați în modul mixt (vezi secțiunea 9).
 
@@ -339,6 +339,10 @@ pnpm --dir web-app build
 ```
 
 Pentru dezvoltare cu actualizare automată, pornește FastAPI pe portul 8000 și rulează `pnpm --dir web-app dev`. Deschide adresa `/web-app/` afișată de Vite. Atunci când schimbi frontendul, construiește din nou buildul și include `web-app/dist/` în commit.
+
+**Stabilitate și verificare după restart.** Înainte de demo, descarcă modelul Whisper și testează cu `HF_HUB_OFFLINE=1` și `HOOKLAB_PRELOAD=1`. Whisper încearcă întâi modelul local. Serverul rulează cu un singur worker Uvicorn și acceptă un job de generare la un moment dat. La pornire, marchează drept întrerupte joburile rămase în lucru și păstrează exporturile deja finalizate. Limita unei piese este de 10 minute. FFprobe are limită de 30 s, randarea FFmpeg de 180 s, iar Demucs de 300 s per încercare.
+
+**Teste de regresie.** Din rădăcina repository-ului, rulează `python -m unittest discover -s tests` în mediul virtual HookLab. Pentru testul real pe Gaming verifică vibe-ul automat, encoderul disponibil, redarea Beatcut și starea unui job după o repornire controlată.
 
 **Verificare pe Gaming după actualizare:** rulează `git fetch origin` și `git pull --ff-only origin main` în folderul Hooklab. Repornește serverul din acel folder. Verifică `ffmpeg -version`, `ffprobe -version` și `python -c "import faster_whisper"` în mediul virtual folosit pentru Uvicorn. Păstrează fundalurile MP4 în `assets/backgrounds/` și fonturile din kit în `assets/fonts/`. Pentru Stock online, configurează `PEXELS_API_KEY` în mediul serverului sau în fișierul local `.env`.
 

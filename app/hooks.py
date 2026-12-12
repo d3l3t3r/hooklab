@@ -90,9 +90,9 @@ def _select(starts, length, measure, score, contrast, similarity):
                 break
 
     def growth_rank(option):
-        i, _ = option
+        i, final_start = option
         sim = similarity[chorus, i]
-        return (sim < SIM_PRAG, contrast[i] if sim < SIM_PRAG else -sim)
+        return (sim < SIM_PRAG, final_start >= 10, score[i], contrast[i], -sim)
 
     growth, growth_start = max(growth_options, key=growth_rank)
     return chorus, growth, growth_start
@@ -222,9 +222,11 @@ def refine_hooks(hooks, words_by_hook, downbeats):
         end = hook["end"]
         if any(word["start"] < start < word["end"] for word in words):
             previous = max((beat for beat in downbeats if beat < start), default=None)
-            if previous is not None:
-                start = previous
-                end = start + hook["duration"]
+            other_hooks = refined + hooks[index + 1:]
+            proposed_end = previous + hook["duration"] if previous is not None else None
+            if previous is not None and all(proposed_end <= other["start"] + 1e-8
+                                            or previous >= other["end"] - 1e-8 for other in other_hooks):
+                start, end = previous, proposed_end
         selected = [
             {**word, "start": round(word["start"], 2), "end": round(word["end"], 2)}
             for word in words

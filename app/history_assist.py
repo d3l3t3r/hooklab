@@ -26,10 +26,16 @@ def ask(summary, clips, conversation, question):
     )}]
     for event in conversation:
         role = "assistant" if event["kind"] == "chat_answer" else "user"
-        messages.append({"role": role, "content": event["message"]})
-    messages.append({"role": "user", "content": question})
+        if messages[-1]["role"] == role:
+            messages[-1]["content"] += "\n\n" + event["message"]
+        else:
+            messages.append({"role": role, "content": event["message"]})
+    if messages[-1]["role"] == "user":
+        messages[-1]["content"] += "\n\nÎntrebarea curentă: " + question
+    else:
+        messages.append({"role": "user", "content": question})
     client = anthropic.Anthropic(timeout=captions.TIMEOUT, max_retries=0)
-    response = client.messages.create(model=captions.MODEL, system=system, max_tokens=650, messages=messages)
+    response = client.messages.create(model=os.getenv("ANTHROPIC_MODEL", captions.MODEL), system=system, max_tokens=650, messages=messages)
     text = "".join(getattr(block, "text", "") for block in response.content).strip()
     try:
         parsed = captions._parse(text)

@@ -63,6 +63,7 @@ function HeroWaves({ progress }) {
     if (!context) return
     let frame
     let latest = 0
+    let visible = false
     function draw(now=0) {
       const {clientWidth:width,clientHeight:height}=canvas
       if (!width || !height) return
@@ -87,14 +88,24 @@ function HeroWaves({ progress }) {
     }
     const observer=new ResizeObserver(()=>draw())
     observer.observe(canvas)
-    if(!reduced){
-      function animate(now){
-        if(!document.hidden && now-latest>=33){latest=now;draw(now)}
-        frame=requestAnimationFrame(animate)
-      }
+    function animate(now){
+      if (!visible || document.hidden) { frame = undefined; return }
+      if(now-latest>=33){latest=now;draw(now)}
       frame=requestAnimationFrame(animate)
     }
-    return ()=>{observer.disconnect();cancelAnimationFrame(frame)}
+    function syncAnimation(){
+      if (frame !== undefined){cancelAnimationFrame(frame);frame=undefined}
+      if (!reduced && visible && !document.hidden) frame=requestAnimationFrame(animate)
+    }
+    const intersection=new IntersectionObserver(([entry])=>{visible=entry.isIntersecting;syncAnimation()})
+    intersection.observe(canvas)
+    document.addEventListener("visibilitychange",syncAnimation)
+    return ()=>{
+      observer.disconnect()
+      intersection.disconnect()
+      document.removeEventListener("visibilitychange",syncAnimation)
+      cancelAnimationFrame(frame)
+    }
   },[reduced])
   return <canvas ref={ref} id="heroWaves" className="hero-waves" aria-hidden="true" />
 }
@@ -120,7 +131,7 @@ function Progress({ job }) {
 function HookCard({ hook,index,job,clips,playback,editable,revise }) {
   const [collapsed,setCollapsed]=useState(false)
   const name=hook.label || hook.type || "Moment"
-  const stats=[["Repetiție",hook.repetition],["Energie",hook.energy],["Intrare",hook.entry_clarity]]
+  const stats=[["Repetiție",hook.repetition],["Energie",hook.energy],["Intrare",hook.contrast]]
   return <article className="card hook-card">
     <button className="hook-head" type="button" aria-expanded={!collapsed} onClick={()=>setCollapsed(value=>!value)}>
       <span><strong>{name}</strong><span className="label">{time(hook.start)} — {time(hook.end)}
@@ -149,7 +160,14 @@ function Results({ job,mode,revise }) {
   const ready=clips.filter(clip=>clip.status==="ok" && clip.file)
   const kept=ready.filter(clip=>clip.keep!==false)
   const zip=mode==="demo"?"/demo/zip":jobUrl(job.job_id)+"/zip"
-  return <>
+  function exclusivePlayback(event) {
+    const playing=event.target
+    if (!(playing instanceof HTMLMediaElement) || playing.classList.contains("trim-video")) return
+    const list=event.currentTarget.querySelectorAll("video")
+    for (const video of list) if (video!==playing) video.pause()
+    if (playing.tagName==="VIDEO") playback.stop()
+  }
+  return <div onPlay={exclusivePlayback}>
     {playback.element}
     <Progress job={job} />
     {playback.error && <p className="warning" role="alert">{playback.error}</p>}
@@ -181,7 +199,7 @@ function Results({ job,mode,revise }) {
       {job.pov_texts?.length>0 && <><h3>Texte POV</h3><ul>{job.pov_texts.map((text,i)=><li key={i}>{text}</li>)}</ul></>}
       {job.captions_source==="api" && <p className="label">Text propus de AI</p>}
     </section>}
-  </>
+  </div>
 }
 
 function useGeneration(mode, initial, historyView) {
@@ -198,7 +216,7 @@ function useGeneration(mode, initial, historyView) {
     let timer
     async function read() {
       try {
-        const data=await request(mode==="demo"?"/demo":jobUrl(jobId),{signal:controller.signal})
+        const data=await request(mode==="demo"?"/demo":jobUrl(jobId)+"?compact=true",{signal:controller.signal})
         if(controller.signal.aborted)return
         setJob(data);setError("")
         if(mode==="live" && (!["done","error"].includes(data.status?.step)||data.revision?.status==="pending")) timer=setTimeout(read,1000)

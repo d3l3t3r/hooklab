@@ -1,7 +1,7 @@
 """Șablonul beatcut: fundalul se schimbă la fiecare al doilea beat, cu primul rând de vers sus."""
 
 import glob
-import json
+from functools import lru_cache
 import os
 import random
 import subprocess
@@ -17,82 +17,13 @@ PAUSE = 0.6
 SAFE = {"x": 60, "y": 220, "w": 858, "h": 1280}
 
 
-# ---------- variante locale minime (folosite doar dacă app.render nu are funcțiile) ----------
-
-_LOCAL_EXPORT_ARGS = [
-    "-profile:v", "high", "-pix_fmt", "yuv420p", "-r", "30",
-    "-b:v", "8M", "-maxrate", "10M", "-bufsize", "16M",
-    "-c:a", "aac", "-b:a", "192k", "-ar", "44100", "-movflags", "+faststart",
-]
-
-
-def _local_pick_encoder():
-    try:
-        out = subprocess.run(["ffmpeg", "-hide_banner", "-encoders"],
-                             capture_output=True, text=True, cwd=ROOT).stdout
-    except OSError:
-        return "libx264"
-    for name in ("h264_nvenc", "h264_videotoolbox"):
-        if name in out:
-            return name
-    return "libx264"
-
-
-def _local_audio_filter(duration):
-    fade_out = max(0.0, duration - 0.5)
-    return (f"afade=t=in:st=0:d=0.3,afade=t=out:st={fade_out:.3f}:d=0.5,"
-            "loudnorm=I=-14:TP=-1.5:LRA=11")
-
-
-def _local_check_clip(path):
-    """Ridică ValueError dacă clipul nu respectă regulile din README 7.3."""
-    out = subprocess.run(
-        ["ffprobe", "-v", "error", "-show_entries",
-         "stream=codec_type,width,height,pix_fmt:format=duration",
-         "-of", "json", path],
-        capture_output=True, text=True, cwd=ROOT).stdout
-    info = json.loads(out or "{}")
-    streams = info.get("streams", [])
-    video = next((s for s in streams if s.get("codec_type") == "video"), None)
-    if not video:
-        raise ValueError("clipul nu are video")
-    if (video.get("width"), video.get("height")) != (1080, 1920):
-        raise ValueError(f"rezoluție greșită: {video.get('width')}x{video.get('height')}")
-    if video.get("pix_fmt") != "yuv420p":
-        raise ValueError(f"pix_fmt greșit: {video.get('pix_fmt')}")
-    if not any(s.get("codec_type") == "audio" for s in streams):
-        raise ValueError("clipul nu are audio")
-    dur = float(info.get("format", {}).get("duration", 0))
-    if not 8 <= dur <= 20:
-        raise ValueError(f"durată în afara 8–20 s: {dur:.1f}")
-
-
 def _ass_header(fontname, size, bold):
-    # Local: semnătura ass_header din app.render nu e cunoscută, iar stilul beatcut e simplu.
-    return (
-        "[Script Info]\nScriptType: v4.00+\nPlayResX: 1080\nPlayResY: 1920\nWrapStyle: 0\n\n"
-        "[V4+ Styles]\n"
-        "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, "
-        "BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, "
-        "BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n"
+    from app.render import ass_header
+
+    return ass_header(
         f"Style: Default,{fontname},{size},&H00FFFFFF,&H00FFFFFF,&H00000000,&H00000000,"
-        f"{bold},0,0,0,100,100,0,0,1,5,0,5,60,162,0,1\n\n"
-        "[Events]\n"
-        "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
+        f"{bold},0,0,0,100,100,0,0,1,5,0,5,60,162,0,1"
     )
-
-
-def _common():
-    """Funcțiile comune din app.render; ce lipsește se înlocuiește cu variantele locale."""
-    try:
-        from app import render
-    except ImportError:
-        render = None
-    pick_encoder = getattr(render, "pick_encoder", _local_pick_encoder)
-    export_args = getattr(render, "EXPORT_ARGS", _LOCAL_EXPORT_ARGS)
-    audio_filter = getattr(render, "audio_filter", _local_audio_filter)
-    check_clip = getattr(render, "check_clip", _local_check_clip)
-    return pick_encoder, export_args, audio_filter, check_clip
 
 
 # ---------- logica beatcut ----------
@@ -137,17 +68,16 @@ def _ass_time(t):
     return f"{int(h)}:{int(m):02d}:{s:05.2f}"
 
 
-def _duration(path, cache):
-    if path not in cache:
-        out = subprocess.run(
-            ["ffprobe", "-v", "error", "-show_entries", "format=duration",
-             "-of", "default=nw=1:nk=1", path],
-            capture_output=True, text=True, cwd=ROOT).stdout.strip()
-        try:
-            cache[path] = float(out)
-        except ValueError:
-            cache[path] = 0.0
-    return cache[path]
+@lru_cache(maxsize=256)
+def _duration_at(path, mtime):
+    from app.render import _run
+
+    value = _run("ffprobe", "-v", "error", "-show_entries", "format=duration",
+                 "-of", "default=nw=1:nk=1", path)
+    try:
+        return float(value)
+    except ValueError:
+        return 0.0
 
 
 def _rel(path):
@@ -162,7 +92,7 @@ def _rel(path):
 def render_beatcut(job, hook_index, out_path, backgrounds, text=None):
     if not backgrounds:
         raise ValueError("beatcut are nevoie de cel puțin un fundal")
-    pick_encoder, export_args, audio_filter, check_clip = _common()
+    from app.render import audio_filter, check_clip, encode
 
     hook = job["hooks"][hook_index]
     start, end = float(hook["start"]), float(hook["end"])
@@ -170,19 +100,23 @@ def render_beatcut(job, hook_index, out_path, backgrounds, text=None):
     bounds = _cut_points(job.get("beats", []), start, end)
     n = len(bounds) - 1
 
-    # intrări: câte una pe segment, fundalurile prin rotație
-    durations = {}
-    inputs = []
-    chains = []
+    # Decode and scale each background once, then trim branches for the cuts.
+    by_input = {}
     for i in range(n):
-        seg = bounds[i + 1] - bounds[i]
-        bg = backgrounds[i % len(backgrounds)]
-        bg_dur = _duration(bg if os.path.isabs(bg) else os.path.join(ROOT, bg), durations)
-        ss = random.uniform(0, max(0.0, bg_dur - seg - 0.1)) if bg_dur else 0.0
-        inputs += ["-stream_loop", "-1", "-ss", f"{ss:.3f}", "-t", f"{seg:.3f}", "-i", _rel(bg)]
-        chains.append(
-            f"[{i}:v]scale=1080:1920:force_original_aspect_ratio=increase,"
-            f"crop=1080:1920,setsar=1,fps=30,setpts=PTS-STARTPTS[v{i}]")
+        bg = os.path.abspath(os.path.join(ROOT, backgrounds[i % len(backgrounds)]))
+        by_input.setdefault(bg, []).append(i)
+    inputs, chains = [], []
+    for source, (bg, indices) in enumerate(by_input.items()):
+        bg_duration = _duration_at(bg, os.stat(bg).st_mtime_ns)
+        inputs += ["-stream_loop", "-1", "-i", _rel(bg)]
+        base = (f"[{source}:v]scale=1080:1920:force_original_aspect_ratio=increase,"
+                "crop=1080:1920,setsar=1,fps=30,setpts=PTS-STARTPTS")
+        branches = "".join(f"[bg{i}]" for i in indices)
+        chains.append(base + (f",split={len(indices)}" if len(indices) > 1 else "") + branches)
+        for i in indices:
+            segment = bounds[i + 1] - bounds[i]
+            offset = random.uniform(0, min(4, max(0, bg_duration - segment - .1)))
+            chains.append(f"[bg{i}]trim=start={offset:.3f}:duration={segment:.3f},setpts=PTS-STARTPTS[v{i}]")
     inputs += ["-ss", f"{start:.3f}", "-t", f"{dur:.3f}", "-i", _rel(job["song"])]
 
     concat_in = "".join(f"[v{i}]" for i in range(n))
@@ -212,26 +146,19 @@ def render_beatcut(job, hook_index, out_path, backgrounds, text=None):
                       ":color=red@0.8:t=4[vbox]")
         last = "vbox"
 
-    chains.append(f"[{n}:a]{audio_filter(dur)}[a]")
+    chains.append(f"[{len(by_input)}:a]{audio_filter(dur)}[a]")
     filter_complex = ";".join(chains)
 
     out_abs = out_path if os.path.isabs(out_path) else os.path.join(ROOT, out_path)
     os.makedirs(os.path.dirname(out_abs), exist_ok=True)
 
-    def run(encoder):
-        cmd = (["ffmpeg", "-y", "-hide_banner", "-loglevel", "error"] + inputs +
-               ["-filter_complex", filter_complex, "-map", f"[{last}]", "-map", "[a]",
-                "-c:v", encoder] + list(export_args) + ["-t", f"{dur:.3f}", out_abs])
-        return subprocess.run(cmd, capture_output=True, text=True, cwd=ROOT,
-                              encoding="utf-8", errors="replace")
-
+    command = ["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-filter_complex_threads", "2",
+               *inputs, "-filter_complex", filter_complex, "-map", f"[{last}]", "-map", "[a]",
+               "-t", f"{dur:.3f}"]
     try:
-        encoder = pick_encoder()
-        res = run(encoder)
-        if res.returncode != 0 and encoder != "libx264":
-            res = run("libx264")
-        if res.returncode != 0:
-            raise RuntimeError("ffmpeg a eșuat: " + res.stderr.strip()[-800:])
+        encode(command, out_abs)
+    except subprocess.CalledProcessError as error:
+        raise RuntimeError("ffmpeg a eșuat: " + error.stderr.strip()[-800:]) from error
     finally:
         if ass_path:
             try:

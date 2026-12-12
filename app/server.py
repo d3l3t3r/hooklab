@@ -19,6 +19,7 @@ import unicodedata
 import zipfile
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
+from functools import lru_cache
 from pathlib import Path
 from typing import Optional
 from uuid import uuid4
@@ -42,6 +43,7 @@ load_dotenv(ROOT / ".env")
 MIB = 1024 * 1024
 MAX_BYTES = 50 * MIB
 MAX_VIDEO_BYTES = 500 * MIB
+MAX_DURATION = 600
 LANGUAGES = ("ro", "en", "es", "auto")
 VIBES = ("auto", "party", "summer", "sad", "night", "love")
 FONTS = ("montserrat", "anton")
@@ -59,8 +61,33 @@ _CHAT_LOCK = threading.Lock()
 (ROOT / "backup").mkdir(exist_ok=True)
 
 
+def _recover_interrupted():
+    for path in pipeline.OUTPUTS.glob("*/job.json"):
+        if path.is_symlink() or path.parent.is_symlink() or not JOB_ID_RE.fullmatch(path.parent.name):
+            continue
+        job_id = path.parent.name
+        try:
+            job = pipeline.read_job(job_id)
+            if job["status"]["step"] not in ("done", "error"):
+                pipeline.fail(job_id, "Generarea a fost întreruptă de oprirea serverului. Pornește o generare nouă.")
+            elif (job.get("revision") or {}).get("status") == "pending":
+                message = "Regenerarea a fost întreruptă. Rezultatul anterior este disponibil."
+                job["revision"] = {"status": "error", "message": message}
+                pipeline.write_job(job_id, job)
+                history.record(job_id, "revision_error", message)
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+    for path in ROOT.glob("tmp_*.ass"):
+        if re.fullmatch(r"tmp_\d+_(?:karaoke|pov|beatcut)_[a-zA-Z0-9_]+\.ass", path.name) and not path.is_symlink():
+            try:
+                path.unlink(missing_ok=True)
+            except OSError:
+                continue
+
+
 @asynccontextmanager
 async def lifespan(app):
+    _recover_interrupted()
     if os.environ.get("HOOKLAB_PRELOAD") == "1":
         try:
             from app import lyrics
@@ -100,6 +127,14 @@ async def history_invalid_request(request: Request, error: RequestValidationErro
 def _worker(job_id):
     try:
         job = pipeline.read_job(job_id)
+        if os.getenv("HOOKLAB_FAKE") != "1":
+            try:
+                _check_duration(job)
+            except (OSError, ValueError, subprocess.SubprocessError) as error:
+                message = str(error) if isinstance(error, ValueError) else "Durata fișierului nu a putut fi verificată."
+                pipeline._log(job_id, traceback.format_exc())
+                pipeline.fail(job_id, message)
+                return
         if job.get("source_video"):
             pipeline._Job(job_id).update(text="Se extrage sunetul din video…")
             history.record(job_id, "step", "Se extrage sunetul din video.", step="media")
@@ -119,6 +154,22 @@ def _worker(job_id):
             pass
     finally:
         _RUN_LOCK.release()      # oricum s-ar termina pipeline-ul
+
+
+def _check_duration(job):
+    source = ROOT / (job.get("source_video") or job["song"])
+    kind = "mov" if job.get("source_video") else "mp3"
+    probe = subprocess.run(
+        ["ffprobe", "-v", "error", "-f", kind, "-protocol_whitelist", "file",
+         "-show_entries", "format=duration", "-of", "default=nw=1:nk=1", str(source)],
+        capture_output=True, check=True, timeout=30, text=True,
+    )
+    try:
+        duration = float(probe.stdout.strip())
+    except ValueError as error:
+        raise ValueError("Durata fișierului nu a putut fi citită.") from error
+    if not 0 < duration <= MAX_DURATION:
+        raise ValueError(f"Piesa depășește durata maximă de {MAX_DURATION // 60} minute sau are durată invalidă.")
 
 
 def _extract_video_audio(job):
@@ -259,8 +310,8 @@ def create_job(
 
 
 @app.get("/jobs/{job_id}")
-def get_job(job_id: str):
-    if not JOB_ID_RE.match(job_id):
+def get_job(job_id: str, compact: bool = False):
+    if not JOB_ID_RE.fullmatch(job_id):
         raise HTTPException(404, "Jobul nu există.")
     try:
         data = pipeline.read_job(job_id)
@@ -270,6 +321,9 @@ def get_job(job_id: str):
         raise HTTPException(503, "Jobul se actualizează, încearcă din nou.")
     if data.get("revision", {}).get("status") == "pending" and not _RUN_LOCK.locked():
         data["revision"] = {"status": "error", "message": "Regenerarea a fost întreruptă. Încearcă din nou."}
+    if compact:
+        data.pop("beats", None)
+        data.pop("downbeats", None)
     return JSONResponse(data, headers={"Cache-Control": "no-store"})
 
 
@@ -307,6 +361,23 @@ class ClientInputError(BaseModel):
     filename: str = Field(default="", max_length=180)
 
 
+def _remove_replaced_exports(job_id, original, edited):
+    folder = pipeline.job_dir(job_id).resolve()
+    active = {clip.get(field) for clip in edited["clips"] for field in ("file", "credits")}
+    for clip in original["clips"]:
+        for field in ("file", "credits"):
+            value = clip.get(field)
+            if not isinstance(value, str) or not value or value in active:
+                continue
+            path = ROOT / value
+            try:
+                if (re.fullmatch(r"(?:clip|manual)_[a-zA-Z0-9_]+\.(?:mp4|txt)", path.name)
+                        and not path.is_symlink() and path.resolve().parent == folder):
+                    path.unlink(missing_ok=True)
+            except OSError:
+                pipeline._log(job_id, "Nu s-a putut șterge un export înlocuit.")
+
+
 def _regenerate(job_id, original, edited, targets, render_clip):
     generated = []
     try:
@@ -328,6 +399,7 @@ def _regenerate(job_id, original, edited, targets, render_clip):
         edited["clips"].extend(replacements.values())
         edited["revision"] = {"status": "ok", "message": "Modificările au fost salvate."}
         pipeline.write_job(job_id, edited)
+        _remove_replaced_exports(job_id, original, edited)
         history.record(job_id, "revision_ok", "Regenerarea a reușit.", clips=len(targets))
     except Exception as error:
         for path in generated:
@@ -605,18 +677,23 @@ def _safe_clip_summary(clip):
     return {key: history.safe_text(clip.get(key)) for key in ("id", "status", "template", "source", "error")}
 
 
+@lru_cache(maxsize=1024)
+def _history_summary_at(path, mtime_ns, size):
+    return _job_summary(pipeline.read_job(path.parent.name))
+
+
 @app.get("/history")
 def list_history(offset: int = 0):
     if not 0 <= offset <= 5000:
         raise HTTPException(400, "Pagina de istoric nu este validă.")
     count = offset + 26
     rows = []
-    folders = sorted(pipeline.OUTPUTS.glob("*/job.json"), reverse=True)
-    for path in folders[:count]:
+    for path in pipeline.OUTPUTS.glob("*/job.json"):
         if path.parent.is_symlink() or path.is_symlink():
             continue
         try:
-            rows.append(_job_summary(pipeline.read_job(path.parent.name)))
+            info = path.stat()
+            rows.append(_history_summary_at(path, info.st_mtime_ns, info.st_size))
         except (OSError, ValueError, KeyError):
             continue
     for event in history.rejected_uploads(count):
@@ -654,11 +731,6 @@ def job_history(job_id: str):
                 "events": events, "clips": [], "suggestions": []}
     job = _history_job(job_id)
     clips = [_safe_clip_summary(c) for c in job.get("clips", [])]
-    has_library = bool(pipeline._library_files(ROOT / "assets/backgrounds", recursive=True))
-    for clip in clips:
-        if clip["status"] == "error":
-            action = "use_library" if clip["source"] == "stock" and has_library else "retry_clip"
-            history.propose(job_id, action, clip["id"], clip["error"], automatic=True)
     return {"job": _job_summary(job), "events": history.events(job_id), "clips": clips,
             "suggestions": history.suggestions(job_id)}
 
@@ -784,7 +856,7 @@ def _zip_response(data, fallback_dir, zip_name):
 
 @app.get("/jobs/{job_id}/zip")
 def job_zip(job_id: str):
-    if not JOB_ID_RE.match(job_id):
+    if not JOB_ID_RE.fullmatch(job_id):
         raise HTTPException(404, "Jobul nu există.")
     try:
         data = pipeline.read_job(job_id)
@@ -853,8 +925,18 @@ if (WEB_BUILD / "assets").is_dir():
 
 
 # fișiere statice (StaticFiles/FileResponse răspund cu 206 la cereri Range)
-app.mount("/outputs", StaticFiles(directory=ROOT / "outputs"), name="outputs")
-app.mount("/backup", StaticFiles(directory=ROOT / "backup"), name="backup")
+class ExportFiles(StaticFiles):
+    async def get_response(self, path, scope):
+        file = Path(path)
+        if file.suffix.lower() not in (".mp3", ".mp4") and not (
+            file.name == "texte.txt" or re.fullmatch(r"(?:clip|manual)_[a-zA-Z0-9_]+\.txt", file.name)
+        ):
+            raise HTTPException(404, "Fișierul nu este disponibil.")
+        return await super().get_response(path, scope)
+
+
+app.mount("/outputs", ExportFiles(directory=ROOT / "outputs"), name="outputs")
+app.mount("/backup", ExportFiles(directory=ROOT / "backup"), name="backup")
 # fonturile și logo-ul: se montează doar dacă folderul există (altfel StaticFiles
 # dă eroare 500 la fiecare cerere); fără folder, 404. Dacă le copiezi după pornire,
 # repornește serverul.

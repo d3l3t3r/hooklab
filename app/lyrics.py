@@ -3,6 +3,7 @@
 import difflib
 import glob
 import json
+from itertools import chain
 import os
 import subprocess
 import sys
@@ -34,12 +35,16 @@ def load_model():
         except (ImportError, OSError):
             pass
     from faster_whisper import WhisperModel
+    from huggingface_hub.errors import LocalEntryNotFoundError
 
-    model = os.getenv("HOOKLAB_WHISPER_MODEL")
-    if cuda:
-        _model = WhisperModel(model or "large-v3", device="cuda", compute_type="int8_float16")
-    else:
-        _model = WhisperModel(model or "medium", device="cpu", compute_type="int8")
+    model = os.getenv("HOOKLAB_WHISPER_MODEL") or ("large-v3" if cuda else "medium")
+    options = {"device": "cuda" if cuda else "cpu", "compute_type": "int8_float16" if cuda else "int8"}
+    try:
+        _model = WhisperModel(model, local_files_only=True, **options)
+    except LocalEntryNotFoundError:
+        if os.getenv("HF_HUB_OFFLINE", "").lower() in {"1", "true", "yes", "on"}:
+            raise
+        _model = WhisperModel(model, **options)
     return _model
 
 
@@ -48,9 +53,13 @@ def load_model():
 def _separate_vocals(mp3_path, out_dir):
     """Rulează Demucs și întoarce calea către vocals.wav (sau None dacă eșuează)."""
     base = [sys.executable, "-m", "demucs", "--two-stems=vocals", "-o", out_dir, mp3_path]
-    res = subprocess.run(base, capture_output=True, text=True)
-    if res.returncode != 0 and "out of memory" in (res.stderr or "").lower():
-        res = subprocess.run(base[:-1] + ["-d", "cpu", mp3_path], capture_output=True, text=True)
+    try:
+        res = subprocess.run(base, capture_output=True, text=True, timeout=300)
+        if res.returncode != 0 and "out of memory" in (res.stderr or "").lower():
+            res = subprocess.run(base[:-1] + ["-d", "cpu", mp3_path], capture_output=True, text=True, timeout=300)
+    except subprocess.TimeoutExpired:
+        print("Demucs a depășit 300 s. Se folosește piesa originală.", file=sys.stderr)
+        return None
     if res.returncode != 0:
         print("Demucs a eșuat, se folosește piesa originală:", (res.stderr or "")[-300:], file=sys.stderr)
         return None
@@ -76,13 +85,13 @@ def _apply_lyrics(words, lyric_orig, lyric_norm):
     heard = [_norm(w["word"]) for w in words]
 
     sm = difflib.SequenceMatcher(None, lyric_norm, heard, autojunk=False)
-    if sm.ratio() < MIN_MATCH:
-        return words
-
+    global_match = sm.ratio() >= MIN_MATCH
     out = [dict(w) for w in words]
     for tag, a0, a1, b0, b1 in sm.get_opcodes():
-        if tag in ("equal", "replace") and (a1 - a0) == (b1 - b0):
-            for k in range(a1 - a0):
+        size = a1 - a0
+        if size == b1 - b0 and ((global_match and tag in ("equal", "replace"))
+                                or (tag == "equal" and size >= 3)):
+            for k in range(size):
                 out[b0 + k]["word"] = lyric_orig[a0 + k]
     return out
 
@@ -134,13 +143,15 @@ def _retry_unclear(model, audio, language, words, review, duration):
             windows[-1][1] = span["end"]
         else:
             windows.append([span["start"], span["end"]])
-    for start, end in sorted(windows, key=lambda span: span[1] - span[0], reverse=True)[:6]:
+    cpu = getattr(model.model, "device", None) == "cpu" if hasattr(model, "model") else False
+    attempts = 3 if cpu else 6
+    for start, end in sorted(windows, key=lambda span: span[1] - span[0], reverse=True)[:attempts]:
         end = min(end, start + 12)
         left, right = max(0, start - 2), min(duration, end + 2)
         try:
             segments, _ = model.transcribe(audio[int(left * SAMPLE_RATE):int(right * SAMPLE_RATE)],
                                            language=language, word_timestamps=True, vad_filter=False,
-                                           beam_size=8, condition_on_previous_text=False)
+                                           beam_size=3 if cpu else 5, condition_on_previous_text=False)
             recovered, _ = _timed_segments(segments, left, right, min_probability=.55)
         except RuntimeError as error:
             print("Reverificarea versurilor a eșuat:", type(error).__name__, file=sys.stderr)
@@ -151,7 +162,7 @@ def _retry_unclear(model, audio, language, words, review, duration):
             if (start <= center <= end
                     and any(span["start"] <= center <= span["end"] for span in review)
                     and not any(existing["start"] < word["end"] and existing["end"] > word["start"]
-                                for existing in words + accepted)):
+                                for existing in chain(words, accepted))):
                 accepted.append(word)
         words.extend(accepted)
     words.sort(key=lambda word: word["start"])
