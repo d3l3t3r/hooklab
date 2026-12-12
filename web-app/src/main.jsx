@@ -7,7 +7,7 @@ import { UploadForm } from "./components/generation"
 import { ClipGallery } from "./components/clip-gallery"
 import { Activity } from "./components/activity"
 import { createNoise2D } from "simplex-noise"
-import { LyricsEditor, usePlayback } from "./components/lyrics"
+import { LyricsEditor, ReferenceLyrics, usePlayback } from "./components/lyrics"
 import { HistoryView } from "./components/history"
 import "./index.css"
 
@@ -161,6 +161,8 @@ function HookCard({ hook,index,job,clips,playback,editable,revise }) {
 function Results({ job,mode,revise }) {
   const playback=usePlayback(job)
   const hooks=job.hooks || [], clips=job.clips || [], sections=job.lyrics_sections || []
+  const reference=job.lyrics_reference || []
+  const hasTranscript=sections.length>0 || reference.length>0
   const editable=mode==="live" && job.status?.step==="done"
   const ready=clips.filter(clip=>clip.status==="ok" && clip.file)
   const kept=ready.filter(clip=>clip.keep!==false)
@@ -177,7 +179,7 @@ function Results({ job,mode,revise }) {
     <Progress job={job} />
     {playback.error && <p className="warning" role="alert">{playback.error}</p>}
     {hooks.length>0 && <section id="secHooks">
-      <div className="sec-head"><h2 className="display">Momentele</h2>{sections.length>0 && <a className="btn" href="#secTranscript">Versurile complete</a>}</div>
+      <div className="sec-head"><h2 className="display">Momentele</h2>{hasTranscript && <a className="btn" href="#secTranscript">Versurile complete</a>}</div>
       <div className="hook-list">{hooks.map((hook,i)=>{
         const index=hook.index ?? i
         return <HookCard key={index} hook={hook} index={index} job={job}
@@ -185,16 +187,21 @@ function Results({ job,mode,revise }) {
           editable={editable} revise={revise} />
       })}</div>
     </section>}
-    {sections.length>0 && <section id="secTranscript">
+    {hasTranscript && <section id="secTranscript">
       <h2 className="display">Versurile complete</h2>
-      <div className="song-sections">{sections.map(section=><article key={section.id} className="card song-section">
+      <div className="song-sections">
+        <ReferenceLyrics lines={reference} duration={job.duration} playback={playback} />
+        {sections.map(section=><article key={section.id} className="card song-section">
         <p className="label">{time(section.start)}–{time(section.end)}{section.estimated && " · Secțiune estimată"}</p>
         <h3>{section.label}</h3>
         <LyricsEditor item={section} job={job} playback={playback} editable={editable} revise={revise} />
       </article>)}</div>
     </section>}
     {clips.length>0 && <section className="card export">
-      <div><h2 className="display">Descărcare</h2><p className="label">{kept.length} / {ready.length} clipuri selectate · 1080×1920</p></div>
+      <div><h2 className="display">Descărcare</h2><p className="label">{kept.length} / {ready.length} clipuri selectate · 1080×1920</p>
+        {(reference.some(line=>line.status==="needs_review") || sections.some(section=>section.review?.length)) &&
+          <a className="warning" href="#secTranscript">Verifică pasajele marcate în versuri înainte de export</a>}
+      </div>
       {kept.length>0 && mode!=="fake" && job.status?.step==="done" && <a className="btn primary" href={zip}>Descarcă tot · ZIP</a>}
     </section>}
     {job.captions?.length>0 && <section className="card post-texts">

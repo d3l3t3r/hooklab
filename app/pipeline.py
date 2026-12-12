@@ -484,6 +484,7 @@ def _step_lyrics(job, fake):
     get_words = _function(job, "lyrics", "get_words")
     review_by_hook = []
     sections = []
+    reference_lines = []
     transcription_error = False
     if get_words:
         try:
@@ -492,6 +493,7 @@ def _step_lyrics(job, fake):
             words_by_hook = res["words_by_hook"]
             review_by_hook = res.get("review_by_hook", [])
             sections = res.get("sections", [])
+            reference_lines = res.get("reference_lines", [])
         except Exception:
             _log(job.id, traceback.format_exc())
             transcription_error = True
@@ -515,8 +517,14 @@ def _step_lyrics(job, fake):
                     for w in fh["words"]])
             else:
                 words_by_hook.append([])
+    if lyrics_txt and not reference_lines:
+        try:
+            from app.lyrics import _read_lyrics
+            reference_lines = [{"text": line, "status": "needs_review"} for line in _read_lyrics(lyrics_txt)]
+        except (OSError, UnicodeError):
+            history.record(job.id, "warning", "Fișierul cu versuri nu a putut fi citit ca text UTF-8.")
     if not language:
-        language = requested if requested in ("ro", "en") else "ro"
+        language = requested if requested in ("ro", "en", "es") else "ro"
 
     job.update(lambda x: x.__setitem__("detected_language", language), percent=30)
 
@@ -552,6 +560,7 @@ def _step_lyrics(job, fake):
     def f(x):
         x["hooks"] = new_hooks
         x["lyrics_sections"] = sections
+        x["lyrics_reference"] = reference_lines
     job.update(f, percent=40, text="Versurile sunt gata")
 
 

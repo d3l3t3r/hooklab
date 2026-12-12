@@ -107,6 +107,29 @@ function LyricRows({ words, review, duration, onEdit, listen }) {
   </ul>
 }
 
+export function ReferenceLyrics({ lines, duration, playback }) {
+  if (!lines.length) return null
+  const pending = lines.some(line => line.status === "needs_review")
+  return <article className="card song-section reference-lyrics">
+    <h3>Versuri din fișier</h3>
+    {pending && <p className="warning">Rândurile marcate au timpi de verificat. Versurile sincronizate pentru karaoke apar mai jos.</p>}
+    <ol className="lyrics-timeline" aria-label="Versuri din fișier în ordinea originală">
+      {lines.map((line, index) => {
+        if (line.status === "heading") return <li className="reference-heading" key={index}><strong>{line.text}</strong></li>
+        const timed = Number.isFinite(line.start) && Number.isFinite(line.end) && line.end > line.start
+        const review = line.status === "needs_review"
+        return <li key={index}>
+          {timed ? <button className="btn line-play" type="button" aria-label={`Ascultă ${review ? "contextul" : "rândul"} de la ${time(line.start)}`}
+            onClick={() => playback.play("reference-"+index, around(line,duration), true)}>
+            {playback.active === "reference-"+index ? "■" : review ? "▶" : time(line.start)}
+          </button> : <span aria-hidden="true" />}
+          <div className="lyric-text">{line.text} {review && <mark className="reference-review">Timp de verificat</mark>}</div>
+        </li>
+      })}
+    </ol>
+  </article>
+}
+
 function TrimEditor({ start, end, setBounds, job, playback, owner }) {
   const video = useRef(null)
   const duration = job.duration

@@ -568,6 +568,13 @@ def _queue_revision(job_id, hook_index=None, edit=None, clip_id=None, section_id
                 )
                 for clip in targets:
                     clip["id"] = f'manual_{hook_index}_{clip["source"]}_{clip["template"]}'
+        if (edit is not None or section_edit is not None) and edited.get("lyrics_reference"):
+            from app.lyrics import align_reference
+
+            reference = [row["text"] for row in edited["lyrics_reference"]]
+            words = sorted((word for section in edited.get("lyrics_sections", []) for word in section["words"]),
+                           key=lambda word: word["start"])
+            edited["lyrics_reference"], _ = align_reference(reference, words, edited.get("duration") or 0)
         if not targets:
             if edit is None and section_edit is None:
                 raise HTTPException(404, "Clipul nu există.")

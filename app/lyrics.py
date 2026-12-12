@@ -15,7 +15,7 @@ PAD_BEFORE = 4.0
 PAD_AFTER = 2.0
 MIN_PROB = 0.3
 MIN_MATCH = 0.4  # sub acest scor, bucata din versuri nu se folosește
-TRANSCRIPT_VERSION = 4
+TRANSCRIPT_VERSION = 5
 
 _model = None
 
@@ -89,24 +89,68 @@ def _apply_lyrics(words, lyric_orig, lyric_norm):
     out = [dict(w) for w in words]
     for tag, a0, a1, b0, b1 in sm.get_opcodes():
         size = a1 - a0
-        if size == b1 - b0 and ((global_match and tag in ("equal", "replace"))
-                                or (tag == "equal" and size >= 3)):
+        if tag == "equal" and (global_match or size >= 3):
             for k in range(size):
                 out[b0 + k]["word"] = lyric_orig[a0 + k]
     return out
 
 
 def _read_lyrics(path):
-    with open(path, encoding="utf-8") as f:
-        lines = (line.strip() for line in f)
-        tokens = [token for line in lines if not (line.startswith("[") and line.endswith("]")) for token in line.split()]
-    orig, norm = [], []
-    for t in tokens:
-        nt = _norm(t)
-        if nt:
-            orig.append(t)
-            norm.append(nt)
-    return orig, norm
+    with open(path, encoding="utf-8-sig") as file:
+        return [line.strip() for line in file if line.strip()]
+
+
+def align_reference(lines, words, duration):
+    """Keep every supplied line and attach times only where transcription supports them."""
+    tokens = []
+    line_ranges = []
+    for line in lines:
+        first = len(tokens)
+        heading = line.startswith("[") and line.endswith("]")
+        if not heading:
+            tokens.extend(token for token in line.split() if _norm(token))
+        line_ranges.append((first, len(tokens), heading))
+
+    heard = [_norm(word["word"]) for word in words]
+    matcher = difflib.SequenceMatcher(None, [_norm(token) for token in tokens], heard, autojunk=False)
+    anchors = {}
+    for block in matcher.get_matching_blocks():
+        if block.size >= 2 or (block.size == 1 and len(tokens) == len(words) == 1):
+            anchors.update((block.a + offset, block.b + offset) for offset in range(block.size))
+
+    rows = []
+    for text, (first, last, heading) in zip(lines, line_ranges):
+        row = {"text": text, "status": "heading" if heading else "needs_review"}
+        matched = [anchors[index] for index in range(first, last) if index in anchors]
+        if matched and len(matched) == last - first:
+            start, end = words[matched[0]]["start"], words[matched[-1]]["end"]
+            if end - start <= max(6, (last - first) * 1.3):
+                row.update(status="aligned", start=start, end=end)
+        if not heading and row["status"] == "needs_review":
+            before = max((index for index in anchors if index < first), default=None)
+            after = min((index for index in anchors if index >= last), default=None)
+            left = words[anchors[before]]["end"] if before is not None else (words[matched[0]]["start"] if matched else 0)
+            right = words[anchors[after]]["start"] if after is not None else (words[matched[-1]]["end"] if matched else duration)
+            if (matched or (before is not None and after is not None)) and 0 < right - left <= 10:
+                row.update(start=left, end=right)
+        rows.append(row)
+    return rows, tokens
+
+
+def _suspected_gaps(audio, words):
+    """Find audible short holes between recognized words. Longer breaks may be instrumental."""
+    import numpy as np
+
+    candidates = []
+    ordered = sorted(words, key=lambda word: word["start"])
+    for previous, following in zip(ordered, ordered[1:]):
+        left, right = previous["end"], following["start"]
+        if not 1.1 <= right - left <= 4.0:
+            continue
+        segment = audio[int(left * SAMPLE_RATE):int(right * SAMPLE_RATE)]
+        if len(segment) and float(np.sqrt(np.mean(np.square(segment, dtype=np.float64)))) >= .008:
+            candidates.append({"start": left, "end": right})
+    return candidates
 
 
 # ---------------------------------------------------------------- Transcrierea
@@ -200,7 +244,7 @@ def get_words(mp3_path, out_dir, hooks, language="auto", lyrics_txt=None):
 
     model = load_model()
     lang = None if language in (None, "", "auto") else language
-    lyric_orig, lyric_norm = _read_lyrics(lyrics_txt) if lyrics_txt else ([], [])
+    reference = _read_lyrics(lyrics_txt) if lyrics_txt else []
 
     segments, info = model.transcribe(audio, language=lang, word_timestamps=True,
                                       vad_filter=True, condition_on_previous_text=False)
@@ -215,17 +259,28 @@ def get_words(mp3_path, out_dir, hooks, language="auto", lyrics_txt=None):
         local_words, local_review = _timed_segments(segments, left, right)
         if _enough_words(local_words, hook):
             start, end = hook["start"], hook["end"]
-            words = [w for w in words if w["end"] <= start or w["start"] >= end]
-            words.extend(w for w in local_words if w["start"] < end and w["end"] > start)
-            review = (clip_review(review, 0.0, start) + clip_review(local_review, start, end)
-                      + clip_review(review, end, total))
+            accepted = [w for w in local_words if start <= w["start"] < w["end"] <= end
+                        and not any(existing["start"] < w["end"] and existing["end"] > w["start"]
+                                    for existing in words)]
+            words.extend(accepted)
+            review.extend(clip_review(local_review, start, end))
 
-    words, review = _retry_unclear(model, audio, lang, words, review, total)
-    if lyric_norm:
-        words = _apply_lyrics(words, lyric_orig, lyric_norm)
+    if not reference:
+        review.extend(_suspected_gaps(audio, words))
+    merged = []
+    for interval in sorted(review, key=lambda span: span["start"]):
+        if merged and interval["start"] <= merged[-1]["end"]:
+            merged[-1]["end"] = max(merged[-1]["end"], interval["end"])
+        else:
+            merged.append(dict(interval))
+    words, review = _retry_unclear(model, audio, lang, words, merged, total)
+    reference_rows, tokens = align_reference(reference, words, total) if reference else ([], [])
+    if tokens:
+        words = _apply_lyrics(words, tokens, [_norm(token) for token in tokens])
     result = {
         "transcript_version": TRANSCRIPT_VERSION,
         "language": lang or info.language or "auto",
+        "reference_lines": reference_rows,
         "words_by_hook": [[w for w in words if w["start"] < end and w["end"] > start]
                           for start, end in windows],
         "review_by_hook": [clip_review(review, start, end) for start, end in windows],

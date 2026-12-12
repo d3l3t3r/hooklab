@@ -195,3 +195,6 @@ details summary { cursor:pointer; margin:.6rem 0; color:var(--gold2); }
 .carousel-dot { display:grid; place-items:center; min-width:20px; min-height:32px; }
 .carousel-dot::before { content:""; width:6px; height:6px; border-radius:999px; background:var(--muted); transition:width .25s,background .25s; }
 .carousel-dot[aria-pressed="true"]::before { width:20px; background:var(--gold2); }
+
+.reference-lyrics .reference-heading { display:block; padding-top:.75rem; color:var(--gold2); }
+.reference-lyrics .reference-review { padding:2px 6px; font-size:11px; vertical-align:middle; }
