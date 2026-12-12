@@ -248,14 +248,20 @@ section { margin-top: 56px; }
         </label>
         <label class="field" id="videoSourceField"><span class="label">Sursă clipuri</span>
           <select name="source_mode" id="videoSource">
-            <option value="library">Bibliotecă locală</option>
-            <option value="stock">Stock online · Pexels</option>
-            <option value="mixed">Ambele · Bibliotecă locală + Pexels</option>
-            <option value="original" data-video hidden disabled>Video original</option>
-            <option value="both" data-video hidden disabled>Video original + bibliotecă locală</option>
-            <option value="original_stock" data-video hidden disabled>Video original + Pexels</option>
-            <option value="all" data-video hidden disabled>Toate cele trei surse</option>
+            <optgroup label="Fundaluri">
+              <option value="library">Bibliotecă locală</option>
+              <option value="stock">Pexels</option>
+              <option value="mixed">Bibliotecă locală + Pexels</option>
+            </optgroup>
           </select>
+          <template id="originalSourceOptions">
+            <optgroup label="Cu videoclipul încărcat">
+              <option value="original">Video original</option>
+              <option value="both">Video original + bibliotecă locală</option>
+              <option value="original_stock">Video original + Pexels</option>
+              <option value="all">Video original + bibliotecă locală + Pexels</option>
+            </optgroup>
+          </template>
         </label>
         <div class="label status-err full" id="sourceMessage" role="status" hidden></div>
         <button class="btn gold big full" id="go" type="submit">GENEREAZĂ</button>
@@ -391,11 +397,15 @@ section { margin-top: 56px; }
   function showMp3(file) {
     var video = !!file && /\.mp4$/i.test(file.name);
     var picker = $("videoSource");
-    picker.querySelectorAll("[data-video]").forEach(function (option) {
-      option.hidden = !video;
-      option.disabled = !video;
-    });
-    if (picker.selectedOptions[0]?.disabled) picker.value = "library";
+    var originalOptions = picker.querySelector("optgroup[data-original]");
+    if (video && !originalOptions) {
+      originalOptions = $("originalSourceOptions").content.firstElementChild.cloneNode(true);
+      originalOptions.dataset.original = "";
+      picker.append(originalOptions);
+    } else if (!video && originalOptions) {
+      if (originalOptions.contains(picker.selectedOptions[0])) picker.value = "library";
+      originalOptions.remove();
+    }
     showSourceMessage();
     if (!file) return;
     $("mp3Name").textContent = file.name;
@@ -892,7 +902,7 @@ section { margin-top: 56px; }
     if (c.source === "stock") name += " · Pexels";
     var h = (job.hooks || []).find(function (hook) { return hook.index === c.hook_index; });
     var meta = h ? mmss(h.start) + "–" + mmss(h.end) + (job.font ? " · " + job.font : "") : "";
-    var sig = JSON.stringify([c.status, c.file, c.error, name, meta, c.stock_material]);
+    var sig = JSON.stringify([c.status, c.file, c.error, name, meta, c.stock_material, c.loading_text]);
     if (old && old._sig === sig) {
       old.querySelector(".cap").textContent = c.caption || "";
       syncClipSelection(old, c, canSelect);
@@ -910,7 +920,7 @@ section { margin-top: 56px; }
     } else if (c.status === "ok") {
       frame = '<div class="ph">Preview indisponibil pentru clipul simulat.</div>';
     } else {
-      frame = '<div class="ph pending" role="status">Se generează…</div>';
+      frame = '<div class="ph pending" role="status">' + esc(c.loading_text || "Așteaptă randarea…") + "</div>";
     }
     var node = el(
       '<div class="clip">' +

@@ -589,6 +589,9 @@ def _step_render(job, fake):
 
     def put(x):
         x["clips"] = copy.deepcopy(clips)
+        for clip in x["clips"]:
+            if clip["source"] == "stock":
+                clip["loading_text"] = "Se caută fundal pe Pexels…"
         x["status"]["clips_total"] = total
         x["status"]["clips_finished"] = 0
     job.update(put, step="render", percent=50,
@@ -599,6 +602,7 @@ def _step_render(job, fake):
         def f(x):
             c = x["clips"][i]
             c["status"] = "ok" if ok else "error"
+            c.pop("loading_text", None)
             c["error"] = error
             if render_clip is None:        # mod mixt: ok, dar fără fișier
                 c["file"] = None
@@ -625,8 +629,7 @@ def _step_render(job, fake):
     def work(i):
         c = clips[i]
         try:
-            if c.get("source_error"):
-                raise ValueError(c["source_error"])
+            job.update(lambda x: x["clips"][i].update(loading_text="Se randează clipul…"))
             snap = job.snapshot()
             text = c["pov_text"] if c["template"] == "pov" else None
             render_clip(snap, c["hook_index"], c["template"], c["file"],
@@ -666,6 +669,8 @@ def _step_render(job, fake):
             for i in range(total):
                 finish(i, True, None)
         else:
+            futures.extend(pool.submit(work, i) for i in range(total)
+                           if i not in early and clips[i]["source"] != "stock")
             cache = {}
             for i, clip in enumerate(clips):
                 if clip["source"] != "stock":
@@ -673,9 +678,10 @@ def _step_render(job, fake):
                 try:
                     _attach_stock(final, clip, cache)
                 except stock.StockUnavailable as error:
-                    clip["source_error"] = str(error)
-                job.update(lambda x: x["clips"][i].update(clip))
-            futures.extend(pool.submit(work, i) for i in range(total) if i not in early)
+                    finish(i, False, str(error))
+                    continue
+                job.update(lambda x: x["clips"][i].update(clip, loading_text="Fundal găsit. Așteaptă randarea…"))
+                futures.append(pool.submit(work, i))
             for future in as_completed(futures):
                 future.result()
 

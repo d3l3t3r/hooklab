@@ -5,7 +5,7 @@ import os
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from time import monotonic
-from urllib.error import HTTPError, URLError
+from urllib.error import HTTPError
 from urllib.parse import urlencode, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
@@ -43,55 +43,99 @@ class _NoRedirect(HTTPRedirectHandler):
 
 
 def _is_pexels_media(url):
-    parsed = urlsplit(url)
-    return (parsed.scheme == "https" and parsed.hostname in
-            ("videos.pexels.com", "www.pexels.com", "images.pexels.com")
-            and not parsed.username and not parsed.password and parsed.port in (None, 443))
+    if not isinstance(url, str):
+        return False
+    try:
+        parsed = urlsplit(url)
+        host = parsed.hostname or ""
+        return (parsed.scheme == "https" and not parsed.username and not parsed.password
+                and parsed.port in (None, 443)
+                and (host in {"videos.pexels.com", "www.pexels.com", "images.pexels.com",
+                              "static-videos.pexels.com", "player.vimeo.com", "vod-progressive.akamaized.net"}
+                     or host.endswith(".vimeocdn.com")))
+    except ValueError:
+        return False
+
+
+class _MediaRedirect(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if not _is_pexels_media(newurl):
+            return None
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def _search(opener, key, query, portrait):
+    params = {"query": query, "per_page": 12}
+    if portrait:
+        params["orientation"] = "portrait"
+    request = Request(f"{_SEARCH}?{urlencode(params)}", headers={
+        "Authorization": key, "Accept": "application/json", "User-Agent": "HookLab/1.0",
+    })
+    try:
+        with opener.open(request, timeout=8) as response:
+            data = json.loads(response.read(2 * 1024 * 1024))
+    except HTTPError as error:
+        messages = {
+            401: "Pexels nu a acceptat cheia API (401). Verifică PEXELS_API_KEY.",
+            403: "Cererea către Pexels a fost refuzată (403). Verifică accesul cheii și al rețelei.",
+            429: "Pexels a atins limita de solicitări. Reîncearcă mai târziu.",
+        }
+        raise StockUnavailable(messages.get(error.code, f"Căutarea Pexels a eșuat (HTTP {error.code}).")) from error
+    except (OSError, ValueError) as error:
+        raise StockUnavailable("Pexels nu a răspuns sau a trimis un răspuns invalid.") from error
+    if not isinstance(data, dict) or not isinstance(data.get("videos"), list):
+        raise StockUnavailable("Pexels a returnat un răspuns invalid. Reîncearcă mai târziu.")
+    return data["videos"]
+
+
+def _video_files(video):
+    files = video.get("video_files")
+    if not isinstance(files, list):
+        return []
+    return sorted(
+        (item for item in files if isinstance(item, dict)
+         and item.get("file_type") == "video/mp4" and item.get("quality") != "hls"
+         and isinstance(item.get("width"), int) and item["width"] > 0
+         and isinstance(item.get("height"), int) and item["height"] > 0
+         and _is_pexels_media(item.get("link"))),
+        key=lambda item: (item["width"] >= item["height"], abs(item["width"] - 720)),
+    )
 
 
 def find_video(query, directory):
     key = os.getenv("PEXELS_API_KEY", "").strip()
     if not key:
         raise StockUnavailable("Stock online indisponibil. Configurează PEXELS_API_KEY pe server.")
-    opener = build_opener(_NoRedirect())
-    params = urlencode({"query": query, "orientation": "portrait", "size": "small", "per_page": 12})
-    try:
-        with opener.open(Request(f"{_SEARCH}?{params}", headers={"Authorization": key}), timeout=8) as response:
-            data = json.loads(response.read(2 * 1024 * 1024))
-        if not isinstance(data, dict) or not isinstance(data.get("videos"), list):
-            raise StockUnavailable("Pexels a returnat un răspuns invalid. Reîncearcă mai târziu.")
-        for video in data.get("videos", []):
-            if video.get("duration", 0) < 6:
+    search = build_opener(_NoRedirect())
+    media = build_opener(_MediaRedirect())
+    attempted = set()
+    download_error = None
+    for portrait in (True, False):
+        for video in _search(search, key, query, portrait):
+            if not isinstance(video, dict) or not isinstance(video.get("id"), int):
                 continue
-            files = [item for item in video.get("video_files", [])
-                     if item.get("file_type") == "video/mp4"
-                     and _is_pexels_media(item.get("link", ""))
-                     and item.get("width") and item.get("height")]
-            if not files:
-                continue
-            media = min(files, key=lambda item: (
-                item["width"] >= item["height"], abs(item["width"] - 720)
-            ))
-            directory.mkdir(parents=True, exist_ok=True)
-            path = directory / f'pexels_{int(video["id"])}.mp4'
-            if not path.is_file():
-                _download(opener, media["link"], path)
-            user = video.get("user") or {}
-            link = video.get("url") or PEXELS_HOME
-            if not link.startswith(PEXELS_HOME):
-                link = PEXELS_HOME
-            return path, {"provider": "Pexels", "author": user.get("name", ""),
-                          "url": link, "topic": query}
-    except HTTPError as error:
-        if error.code == 429:
-            raise StockUnavailable("Pexels a atins limita de solicitări. Reîncearcă mai târziu.") from error
-        if error.code in (401, 403):
-            raise StockUnavailable("Pexels a respins accesul. Verifică cheia de pe server.") from error
-        raise StockUnavailable("Pexels nu a putut furniza clipul. Reîncearcă mai târziu.") from error
-    except StockUnavailable:
-        raise
-    except (OSError, URLError, ValueError, TypeError, KeyError, AttributeError) as error:
-        raise StockUnavailable("Stock-ul Pexels nu a răspuns sau a trimis un fișier invalid.") from error
+            files = _video_files(video)
+            for item in files[:2]:
+                path = directory / f'pexels_{video["id"]}.mp4'
+                if not path.is_file():
+                    url = item["link"]
+                    if url in attempted or len(attempted) >= 4:
+                        continue
+                    attempted.add(url)
+                    try:
+                        directory.mkdir(parents=True, exist_ok=True)
+                        _download(media, url, path)
+                    except (OSError, StockUnavailable) as error:
+                        download_error = error
+                        continue
+                user = video.get("user")
+                link = video.get("url")
+                if not isinstance(link, str) or not link.startswith(PEXELS_HOME):
+                    link = PEXELS_HOME
+                return path, {"provider": "Pexels", "author": user.get("name", "") if isinstance(user, dict) else "",
+                              "url": link, "topic": query}
+    if download_error:
+        raise StockUnavailable("Pexels a găsit clipuri, dar fișierele video nu au putut fi descărcate.") from download_error
     raise StockUnavailable("Pexels nu a găsit un fundal video pentru acest moment.")
 
 
@@ -99,7 +143,8 @@ def _download(opener, url, path):
     temporary = None
     deadline = monotonic() + 60
     try:
-        with opener.open(url, timeout=12) as response:
+        request = Request(url, headers={"User-Agent": "HookLab/1.0", "Accept": "video/mp4, application/octet-stream"})
+        with opener.open(request, timeout=12) as response:
             if response.headers.get_content_type() not in ("video/mp4", "application/octet-stream"):
                 raise StockUnavailable("Pexels nu a returnat un fișier MP4.")
             with NamedTemporaryFile(dir=path.parent, suffix=".part", delete=False) as output:
