@@ -41,6 +41,30 @@ def _fits(starts, length, occupied, needed):
     return False
 
 
+def _candidate_windows(duration, downbeats, measure):
+    if measure:
+        min_bars = max(1, int(np.ceil(8 / measure)))
+        max_bars = int(20 / measure)
+        counts = sorted(
+            range(min_bars, max_bars + 1),
+            key=lambda bars: (bars not in (8, 4), abs(bars * measure - 15), -bars),
+        )
+        for bars in counts:
+            length = bars * measure
+            starts = downbeats[downbeats + length <= duration + 1e-8]
+            if _fits(starts, length, (), 3):
+                return starts, length, bars
+
+    length = 15.0
+    starts = np.arange(0, duration - length + 1e-8, 2.0)
+    if not _fits(starts, length, (), 3):
+        # A short track may need shorter windows to fit three distinct excerpts.
+        length = min(length, duration / 3)
+        starts = np.union1d(np.arange(0, duration - length + 1e-8, 2.0),
+                            length * np.arange(3))
+    return starts, length, 0
+
+
 def _select(starts, length, measure, score, contrast, similarity):
     def interval(start):
         return (start, start + length)
@@ -92,27 +116,7 @@ def _analyse(mp3_path):
     downbeats = beats[phase::4]
     rhythmic = len(beats) >= 16
     measure = float(np.diff(downbeats).mean()) if rhythmic else 0.0
-    bars = 0
-    length = 15.0
-    if rhythmic:
-        preferred = [count for count in (8, 4) if 8 <= count * measure <= 20]
-        if not preferred:
-            min_bars = max(1, int(np.ceil(8 / measure)))
-            max_bars = int(20 / measure)
-            if min_bars <= max_bars:
-                preferred = [min(max_bars, max(min_bars, round(15 / measure)))]
-        if preferred:
-            bars = min(preferred, key=lambda count: abs(count * measure - 15))
-            length = bars * measure
-
-    starts = downbeats if bars else np.arange(0, duration, 2.0)
-    starts = starts[starts + length <= duration + 1e-8]
-    if not _fits(starts, length, (), 3):
-        # A short track may need shorter windows to fit three distinct excerpts.
-        bars = 0
-        length = min(15.0, duration / 3)
-        starts = np.union1d(np.arange(0, duration - length + 1e-8, 2.0),
-                            length * np.arange(3))
+    starts, length, bars = _candidate_windows(duration, downbeats, measure)
 
     chroma = librosa.feature.chroma_stft(y=audio, sr=sr, hop_length=HOP_LENGTH)
     if rhythmic:
