@@ -40,7 +40,6 @@ MAX_BYTES = 50 * 1024 * 1024
 LANGUAGES = ("ro", "en", "auto")
 VIBES = ("auto", "party", "summer", "sad", "night", "love")
 FONTS = ("montserrat", "anton")
-VIDEO_SOURCES = ("original", "library", "both")
 JOB_ID_RE = re.compile(r"^[A-Za-z0-9_-]+$")
 
 mimetypes.add_type("video/mp4", ".mp4")
@@ -133,6 +132,14 @@ def _has_file(upload):
     return upload is not None and bool(upload.filename)
 
 
+@app.get("/capabilities")
+def capabilities():
+    return {
+        "stock_configured": bool(os.getenv("PEXELS_API_KEY", "").strip()),
+        "library_count": len(pipeline._library_files(ROOT / "assets/backgrounds", recursive=True)),
+    }
+
+
 @app.post("/jobs")
 def create_job(
     mp3: Optional[UploadFile] = File(None),
@@ -155,7 +162,8 @@ def create_job(
         if extension not in (".mp3", ".mp4"):
             raise HTTPException(400, "Fișierul trebuie să fie MP3 sau MP4.")
         video = extension == ".mp4"
-        if source_mode not in VIDEO_SOURCES or (not video and source_mode != "library"):
+        sources = pipeline.SOURCE_MODES.get(source_mode)
+        if not sources or (not video and "original" in sources):
             raise HTTPException(400, "Sursa video aleasă nu este disponibilă pentru acest fișier.")
         has_lyrics = _has_file(lyrics_txt)
         if has_lyrics and not lyrics_txt.filename.lower().endswith(".txt"):
@@ -245,7 +253,10 @@ def _regenerate(job_id, original, edited, targets, render_clip):
     generated = []
     try:
         rows = pipeline._load_credits()
+        stock_cache = {}
         for clip in targets:
+            pipeline._attach_stock(edited, clip, stock_cache)
+            clip.pop("source_error", None)
             path = f'outputs/{job_id}/{clip["id"]}_{uuid4().hex}.mp4'
             generated.append(path)
             render_clip(edited, clip["hook_index"], clip["template"], path,
@@ -259,7 +270,7 @@ def _regenerate(job_id, original, edited, targets, render_clip):
         edited["clips"].extend(replacements.values())
         edited["revision"] = {"status": "ok", "message": "Modificările au fost salvate."}
         pipeline.write_job(job_id, edited)
-    except Exception:
+    except Exception as error:
         for path in generated:
             try:
                 (ROOT / path).unlink(missing_ok=True)
@@ -268,7 +279,8 @@ def _regenerate(job_id, original, edited, targets, render_clip):
         pipeline._log(job_id, traceback.format_exc())
         original["revision"] = {
             "status": "error",
-            "message": "Regenerarea a eșuat. Rezultatul anterior este disponibil. Verifică fundalurile și încearcă din nou.",
+            "message": (str(error) if isinstance(error, ValueError) else
+                        "Regenerarea a eșuat. Rezultatul anterior este disponibil. Vezi error.log."),
         }
         pipeline.write_job(job_id, original)
     finally:
@@ -312,6 +324,10 @@ def _queue_revision(job_id, hook_index=None, edit=None, clip_id=None):
             hook.update(start=start, end=end, duration=length, words=sorted(words, key=lambda w: w["start"]),
                         has_vocals=bool(words), lyrics_status="manual", lyrics_review=[])
             targets = [clip for clip in edited["clips"] if clip["hook_index"] == hook_index]
+            if any(c.get("source") != "stock" for c in targets):
+                targets = [c for c in targets if not (
+                    c.get("source") == "stock" and c.get("status") == "error" and not c.get("backgrounds")
+                )]
             if not words and any(c["template"] == "karaoke" for c in targets):
                 raise HTTPException(400, "Adaugă cuvinte cu timpi pentru clipul karaoke existent.")
             if not targets and words:
@@ -328,6 +344,8 @@ def _queue_revision(job_id, hook_index=None, edit=None, clip_id=None):
             pipeline.write_job(job_id, edited)
             return edited["revision"]
         for clip in targets:
+            if clip.get("source") == "stock":
+                continue
             if not clip.get("backgrounds"):
                 clip["backgrounds"] = pipeline._pool(edited["vibe"])[:1]
             if not clip["backgrounds"]:
@@ -408,7 +426,7 @@ def _zip_response(data, fallback_dir, zip_name):
         idx = c.get("hook_index", 0)
         label = _ascii(hooks[idx].get("label"), camel=True) if idx < len(hooks) else ""
         base = "%s_%s_%s" % (artist, label or "Hook%d" % (idx + 1), c.get("template", "clip"))
-        if data.get("source_mode") == "both":
+        if len(pipeline.SOURCE_MODES.get(data.get("source_mode"), ())) > 1:
             base += "_" + c.get("source", "library")
         name, n = base, 1
         while name.lower() in used:

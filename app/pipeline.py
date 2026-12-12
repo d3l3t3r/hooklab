@@ -17,6 +17,7 @@ import traceback
 import unicodedata
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
+from app import stock
 
 ROOT = Path(__file__).resolve().parent.parent
 OUTPUTS = ROOT / "outputs"
@@ -29,6 +30,11 @@ _LOG_LOCK = threading.Lock()
 
 MIN_DURATION = 30
 DEFAULT_TEMPLATES = ("karaoke", "pov", "beatcut")
+SOURCE_MODES = {
+    "library": ("library",), "stock": ("stock",), "mixed": ("library", "stock"),
+    "original": ("original",), "both": ("original", "library"),
+    "original_stock": ("original", "stock"), "all": ("original", "library", "stock"),
+}
 RELATED_VIBES = {
     "party": ["summer"],
     "summer": ["party"],
@@ -254,7 +260,10 @@ def _credits_text(d, clip, rows):
     lines.append("Fundaluri video:")
     if clip.get("source") == "original":
         lines.append("- Video original încărcat.")
-    for bg in [] if clip.get("source") == "original" else clip.get("backgrounds", []):
+    material = clip.get("stock_material")
+    if material:
+        lines.append("- %s | Pexels | %s" % (material["author"] or "Autor Pexels", material["url"]))
+    for bg in clip.get("backgrounds", []) if clip.get("source") == "library" or not clip.get("source") else []:
         parts = bg.replace("\\", "/").split("/")
         name = parts[-1]
         vibe = parts[-2] if len(parts) > 1 else ""
@@ -296,6 +305,11 @@ def _finalize_outputs(job):
     job.update(f)
 
 
+def _library_files(folder, recursive=False):
+    paths = folder.rglob("*") if recursive else folder.glob("*")
+    return sorted(p for p in paths if p.suffix.lower() == ".mp4" and p.is_file())
+
+
 def _pool(vibe):
     """Fundalurile vibe-ului ales + ale celui înrudit, amestecate."""
     base = ROOT / "assets" / "backgrounds"
@@ -303,9 +317,9 @@ def _pool(vibe):
     for v in [vibe] + RELATED_VIBES.get(vibe, []):
         folder = base / v
         if folder.is_dir():
-            files += sorted(folder.glob("*.mp4"))
+            files += _library_files(folder)
     if not files and base.is_dir():
-        files = sorted(base.rglob("*.mp4"))
+        files = _library_files(base, recursive=True)
     files = [_rel(f) for f in files]
     random.shuffle(files)
     return files
@@ -334,10 +348,11 @@ def _match_backgrounds(hook, pool, catalog, credits):
 
 def _plan_clips(job_id, hooks, templates, captions, pov_texts, vibe,
                 source_video=None, source_mode="library"):
-    include_library = source_mode in ("library", "both")
+    sources = SOURCE_MODES[source_mode]
+    include_library = "library" in sources
     pool = _pool(vibe) if include_library else []
     catalog = list(dict.fromkeys(pool + [
-        _rel(path) for path in sorted((ROOT / "assets/backgrounds").rglob("*.mp4"))
+        _rel(path) for path in _library_files(ROOT / "assets/backgrounds", recursive=True)
     ])) if include_library else []
     credits = _load_credits() if catalog else {}
     clips = []
@@ -356,7 +371,7 @@ def _plan_clips(job_id, hooks, templates, captions, pov_texts, vibe,
                 pov_text = pov_texts[pov_n % len(pov_texts)] if pov_texts else ""
                 pov_n += 1
             variants = []
-            if source_video and source_mode in ("original", "both") and tpl != "beatcut":
+            if source_video and "original" in sources and tpl != "beatcut":
                 variants.append(("original", [source_video]))
             if include_library:
                 if tpl == "beatcut":
@@ -365,6 +380,8 @@ def _plan_clips(job_id, hooks, templates, captions, pov_texts, vibe,
                     bgs = [matches[pos % len(matches)]] if matches else []
                 pos += 1
                 variants.append(("library", bgs))
+            if "stock" in sources:
+                variants.append(("stock", []))
             caption = captions[caption_n % len(captions)] if captions else ""
             caption_n += bool(variants)
             for source, backgrounds in variants:
@@ -377,6 +394,27 @@ def _plan_clips(job_id, hooks, templates, captions, pov_texts, vibe,
                     "status": "pending", "error": None, "backgrounds": backgrounds,
                 })
     return clips
+
+
+def _attach_stock(data, clip, cache):
+    if clip.get("source") != "stock" or clip["backgrounds"]:
+        return
+    hook = data["hooks"][clip["hook_index"]]
+    words = _keywords(" ".join(w["word"] for w in hook.get("words", [])))
+    if hook.get("lyrics_status") in ("error", "simulated"):
+        words = set()
+    topic = stock.topic_for(words, data["vibe"])
+    if topic not in cache:
+        try:
+            path, material = stock.find_video(topic, job_dir(data["job_id"]) / "stock")
+            cache[topic] = (_rel(path), material, None)
+        except stock.StockUnavailable as error:
+            cache[topic] = (None, None, str(error))
+    path, material, error = cache[topic]
+    if error:
+        raise stock.StockUnavailable(error)
+    clip["backgrounds"] = [path] * (5 if clip["template"] == "beatcut" else 1)
+    clip["stock_material"] = material
 
 
 # --------------------------------------------------------------------------
@@ -535,8 +573,6 @@ def _step_render(job):
                text="Se generează clipul 1 din %d" % total)
 
     state = {"done": 0, "rendered": 0}
-    render_started = time.monotonic()
-
     def finish(i, ok, error):
         def f(x):
             c = x["clips"][i]
@@ -563,6 +599,8 @@ def _step_render(job):
     def work(i):
         c = clips[i]
         try:
+            if c.get("source_error"):
+                raise ValueError(c["source_error"])
             snap = job.snapshot()
             text = c["pov_text"] if c["template"] == "pov" else None
             render_clip(snap, c["hook_index"], c["template"], c["file"],
@@ -576,9 +614,19 @@ def _step_render(job):
             finish(i, False, message)
 
     if render_clip is None:
+        render_started = time.monotonic()
         for i in range(total):
             finish(i, True, None)
     else:
+        if any(c.get("source") == "stock" for c in clips):
+            job.update(text="Se caută fundaluri Pexels…")
+            cache = {}
+            for clip in clips:
+                try:
+                    _attach_stock(d, clip, cache)
+                except stock.StockUnavailable as error:
+                    clip["source_error"] = str(error)
+        render_started = time.monotonic()
         workers = max(1, int(os.environ.get("HOOKLAB_WORKERS", "2") or 2))
         with ThreadPoolExecutor(max_workers=workers) as pool:
             futures = [pool.submit(work, i) for i in range(total)]

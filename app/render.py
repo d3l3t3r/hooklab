@@ -9,10 +9,11 @@ import random
 import re
 import subprocess
 from tempfile import NamedTemporaryFile
+from textwrap import wrap
 
 
 ROOT = Path(__file__).resolve().parents[1]
-TEMPLATES = ["karaoke"]
+TEMPLATES = ["karaoke", "pov"]
 EXPORT_ARGS = [
     "-profile:v", "high", "-pix_fmt", "yuv420p", "-r", "30",
     "-b:v", "8M", "-maxrate", "10M", "-bufsize", "16M",
@@ -23,6 +24,10 @@ KARAOKE_STYLE = (
     "&H00000000,-1,0,0,0,100,100,0,0,1,6,0,5,0,0,0,1"
 )
 ANTON_STYLE = KARAOKE_STYLE.replace("Montserrat,84", "Anton,96").replace(",-1,0,0,0,", ",0,0,0,0,")
+POV_STYLE = (
+    "Style: POV,Montserrat Black,92,&H00FFFFFF,&H00FFFFFF,&H00000000,"
+    "&H00000000,0,0,0,0,100,100,0,0,1,5,0,5,0,0,0,1"
+)
 
 
 def _run(*args):
@@ -124,18 +129,27 @@ def _karaoke(words, start, duration, font="montserrat"):
     return ass_header(style) + "\n".join(lines) + "\n"
 
 
-def render_clip(job, hook_index, template, out_path, backgrounds, text=None):
-    if template == "beatcut":
-        from app import beatcut
+def _pov(text, duration, font):
+    text = " ".join(text.split())
+    if len(text) > 60:
+        text = text[:61].rsplit(" ", 1)[0][:60]
+    text = text.translate(str.maketrans({"\\": "＼", "{": "｛", "}": "｝"}))
+    lines = r"\N".join(wrap(text, width=22)[:3])
+    style = POV_STYLE.replace("Montserrat Black,92", "Anton,104") if font == "anton" else POV_STYLE
+    return (ass_header(style) + f"Dialogue: 0,0:00:00.00,{_ass_time(round(duration * 100))},POV,,0,0,0,,"
+            + r"{\pos(489,420)\fad(300,0)}" + lines + "\n")
 
-        return beatcut.render_beatcut(job, hook_index, out_path, backgrounds, text)
+
+def render_clip(job, hook_index, template, out_path, backgrounds, text=None):
     if template not in TEMPLATES:
         raise ValueError(f"Șablon necunoscut: {template}")
+    if template == "beatcut":
+        return render_beatcut(job, hook_index, out_path, backgrounds, text)
     hook = job["hooks"][hook_index]
     if template == "karaoke" and hook.get("has_vocals") is False:
         raise ValueError("Hook fără voce, folosiți POV.")
     if not backgrounds:
-        raise ValueError("Lipsește fundalul video pentru karaoke.")
+        raise ValueError("Lipsește fundalul video. Adaugă un MP4 în assets/backgrounds sau alege altă sursă.")
 
     start = float(hook["start"])
     duration = float(hook["duration"])
@@ -149,8 +163,12 @@ def render_clip(job, hook_index, template, out_path, backgrounds, text=None):
                             delete=False) as subtitle:
         subtitle_path = Path(subtitle.name)
     try:
-        subtitle_path.write_text(_karaoke(hook.get("words", []), start, duration, job.get("font")),
-                                 encoding="utf-8")
+        font = job.get("font")
+        if template == "pov":
+            content = _pov(text or next(iter(job.get("pov_texts") or ()), "") or hook["label"], duration, font)
+        else:
+            content = _karaoke(hook.get("words", []), start, duration, font)
+        subtitle_path.write_text(content, encoding="utf-8")
         fonts = ":fontsdir=assets/fonts" if (ROOT / "assets/fonts").is_dir() else ""
         video_filter = ("scale=1080:1920:force_original_aspect_ratio=increase,"
                         "crop=1080:1920,setsar=1,fps=30,eq=brightness=-0.08,"
@@ -200,6 +218,14 @@ def _main():
     output = f"outputs/test_{args.template}.mp4"
     render_clip(job, 0, args.template, output, backgrounds)
     print(f"{output} · {perf_counter() - start:.2f} s")
+
+
+try:
+    from app.beatcut import render_beatcut
+except ImportError:
+    render_beatcut = None
+if render_beatcut:
+    TEMPLATES.append("beatcut")
 
 
 if __name__ == "__main__":

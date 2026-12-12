@@ -17,7 +17,7 @@ Acest fișier e **contractul tehnic**. Claude Code îl citește la începutul fi
 | Câmp | Obligatoriu | Valori |
 | --- | --- | --- |
 | `mp3` | da | fișier `.mp3` sau `.mp4`, maximum 50 MB, minimum 30 de secunde. MP4-ul trebuie să aibă imagine și sunet |
-| `source_mode` | nu | `library` (implicit pentru API), `original` sau `both`. Ultimele două cer un MP4 |
+| `source_mode` | nu | `library` (implicit), `stock` sau `mixed` pentru MP3 și MP4. MP4 permite și `original`, `both` (original + local), `original_stock` sau `all` |
 | `lyrics_txt` | nu | fișier `.txt` cu versurile corecte |
 | `artist` | nu | text, de exemplu „Nume Artist” |
 | `title` | nu | text, de exemplu „Titlul piesei” |
@@ -26,7 +26,7 @@ Acest fișier e **contractul tehnic**. Claude Code îl citește la începutul fi
 | `font` | nu | `montserrat` sau `anton` pentru karaoke (implicit `montserrat`) |
 
 **Output (în `outputs/<job_id>/`):**
-- Planul complet include 3 hook-uri și șabloanele `karaoke`, `pov`, `beatcut`. Versiunea curentă exportă karaoke pentru momentele cu voce, până la 3 clipuri pentru o sursă sau 6 pentru ambele surse. Fiecare clip are 1080×1920, 30 fps și 8–20 secunde;
+- Planul include 3 hook-uri și șabloanele `karaoke`, `pov`, `beatcut`. Karaoke folosește versuri temporizate. Când nu sunt disponibile suficiente cuvinte, pipeline-ul folosește POV. Fiecare clip are 1080×1920, 30 fps și 8–20 secunde. Numărul de variante depinde de sursele și șabloanele disponibile;
 - lângă fiecare clip, `clip_XX_credits.txt` cu sursa fundalului;
 - `texte.txt` cu toate caption-urile și hashtag-urile;
 - `job.json` cu tot ce s-a calculat (formatul din `fake_job.json`);
@@ -123,7 +123,7 @@ După ce `lyrics.py` dă cuvintele fiecărui hook:
 
 - Whisper transcrie **doar hook-urile**, fiecare cu **4 secunde în plus înainte** (cât să acopere și mutarea cu o măsură din `refine_hooks`) și 2 secunde după. Audio-ul se încarcă o singură dată cu `faster_whisper.decode_audio(mp3_path, sampling_rate=16000)` și se taie din array.
 - `language`: `ro` sau `en` se dau direct lui Whisper. La `auto`, limba se detectează pe primul hook și apoi se fixează pentru celelalte.
-- Modelul: `large-v3` pe `cuda` cu `int8_float16` (Gaming are 4 GB de memorie video), altfel `medium` pe `cpu` cu `int8`. Pe Windows se importă `torch` înainte de `faster_whisper`.
+- Modelul implicit este `large-v3` pe CUDA când `torch` detectează GPU, altfel `medium` pe CPU cu `int8`. CPU nu necesită `torch`. Pentru o probă locală poți seta `HOOKLAB_WHISPER_DEVICE=cpu` și `HOOKLAB_WHISPER_MODEL=base`. Prima utilizare descarcă modelul în cache.
 - `word_timestamps=True`, `vad_filter=True`. Se păstrează doar cuvintele cu `probability ≥ 0,3`. Pentru cuvintele sub prag se păstrează intervalul pentru verificare manuală, iar textul estimat se elimină. Intervalele apropiate la cel mult 0,3 s se reunesc.
 - **Demucs e oprit implicit și nu e în `requirements.txt`** (instalarea lui poate schimba versiunea de torch). Pornește doar cu `HOOKLAB_DEMUCS=1`, după `pip install demucs` (prin `sys.executable -m demucs --two-stems=vocals`).
 - **Versurile corecte:** dacă există `lyrics_txt`, pentru fiecare hook se caută în fișier bucata care se potrivește cel mai bine cu ce a auzit Whisper (`difflib.SequenceMatcher` pe cuvinte normalizate: litere mici, fără diacritice, fără punctuație). Unde potrivirea e cuvânt-la-cuvânt, se afișează cuvântul din fișier, cu timpii de la Whisper.
@@ -280,9 +280,10 @@ Un singur accent: auriul apare **doar** pe butonul principal, pe Hook Score, pe 
 
 ### 8.5 Upload video, previzualizare și selecție
 
-- Pentru un MP4, formularul oferă **Video original**, **Fundaluri din bibliotecă** sau **Ambele variante**. Serverul păstrează video-ul și extrage audio pentru detecție și transcriere. Playback-ul unui hook și editorul folosesc aceeași axă de timp în secunde.
+- Pentru MP3 și MP4, poți alege **Bibliotecă locală**, **Stock online · Pexels** sau **Ambele**. MP4 permite și **Video original**, combinabil cu celelalte surse. Serverul păstrează video-ul și extrage audio pentru detecție și transcriere. Playback-ul și editorul folosesc aceeași axă de timp în secunde.
 - **Video original** decupează segmentul video la aceiași timpi ca sunetul și îl încadrează vertical, cu crop centrat. **Bibliotecă** caută în MP4-urile din `assets/backgrounds/`. Compară cuvintele transcrise cu numele fișierelor și cu coloana opțională `tags` din `assets/credits.csv`. Dacă nu găsește o potrivire sau versurile sunt simulate, folosește fundaluri după vibe. Biblioteca locală poate fi folosită și cu un MP3.
-- **Ambele variante** face un clip pe fiecare sursă disponibilă. Cardurile au etichetă de sursă și player. Editează intervalul și versurile pentru a regenera variantele momentului. Bifează **Păstrează în ZIP** la clipurile dorite. Selecția se salvează prin `PATCH /jobs/{job_id}/clips/{clip_id}/selection` cu `{"keep": true}` sau `false`.
+- **Stock online** folosește `PEXELS_API_KEY` din mediul serverului sau din fișierul local `.env`. Hooklab trimite o temă vizuală aleasă dintr-o listă fixă după cuvinte sau vibe. Clipurile stock au credit și link Pexels. Dacă Pexels e indisponibil, eroarea apare doar pe variantele stock.
+- Fiecare sursă selectată are carduri cu preview. Editează intervalul și versurile pentru a regenera variantele momentului. Bifează **Păstrează în ZIP** la clipurile dorite. Selecția se salvează prin `PATCH /jobs/{job_id}/clips/{clip_id}/selection` cu `{"keep": true}` sau `false`.
 - În etapa de randare sunt afișate numărul de clipuri procesate și totalul. Estimarea timpului rămas apare după primul export reușit și se actualizează pe măsură ce se termină clipurile. Când biblioteca nu are un MP4 disponibil, cardul variantei respective afișează eroarea. Varianta originală poate fi exportată în continuare.
 
 ## 9. Modurile de lucru

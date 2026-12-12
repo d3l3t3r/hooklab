@@ -198,13 +198,18 @@ section { margin-top: 56px; }
         <label class="field"><span class="label">Font (opțional)</span>
           <select name="font"><option value="montserrat">Montserrat</option><option value="anton">Anton</option></select>
         </label>
-        <label class="field" id="videoSourceField" hidden><span class="label">Sursă clipuri</span>
-          <select name="source_mode" id="videoSource" disabled>
-            <option value="original">Video original</option>
-            <option value="library">Fundaluri din bibliotecă</option>
-            <option value="both">Ambele variante</option>
+        <label class="field" id="videoSourceField"><span class="label">Sursă clipuri</span>
+          <select name="source_mode" id="videoSource">
+            <option value="library">Bibliotecă locală</option>
+            <option value="stock">Stock online · Pexels</option>
+            <option value="mixed">Ambele · Bibliotecă locală + Pexels</option>
+            <option value="original" data-video hidden disabled>Video original</option>
+            <option value="both" data-video hidden disabled>Video original + bibliotecă locală</option>
+            <option value="original_stock" data-video hidden disabled>Video original + Pexels</option>
+            <option value="all" data-video hidden disabled>Toate cele trei surse</option>
           </select>
         </label>
+        <div class="label status-err full" id="sourceMessage" role="status" hidden></div>
         <button class="btn gold big full" id="go" type="submit">GENEREAZĂ</button>
         <div class="form-msg full" id="formMsg" role="status"></div>
       </div>
@@ -282,11 +287,37 @@ section { margin-top: 56px; }
 
   // ---------- formularul ----------
   var mp3 = $("mp3"), drop = $("drop"), lyrics = $("lyrics");
+  var sourceCapabilities = null;
+  var stockModes = ["stock", "mixed", "original_stock", "all"];
+  var localModes = ["library", "mixed", "both", "all"];
+
+  function showSourceMessage() {
+    var mode = $("videoSource").value, messages = [];
+    if (sourceCapabilities && stockModes.includes(mode) && !sourceCapabilities.stock_configured) {
+      messages.push("Stock online necesită configurarea cheii Pexels pe server.");
+    }
+    if (sourceCapabilities && localModes.includes(mode) && !sourceCapabilities.library_count) {
+      messages.push("Biblioteca locală e goală. Adaugă un MP4 în assets/backgrounds.");
+    }
+    $("sourceMessage").textContent = messages.join(" ");
+    $("sourceMessage").hidden = !messages.length;
+  }
+  $("videoSource").addEventListener("change", showSourceMessage);
+  if (MODE === "live") {
+    fetch("/capabilities", {cache: "no-store"}).then(function (response) {
+      return response.ok ? response.json() : null;
+    }).then(function (data) { sourceCapabilities = data; showSourceMessage(); }).catch(function () {});
+  }
 
   function showMp3(file) {
     var video = !!file && /\.mp4$/i.test(file.name);
-    $("videoSourceField").hidden = !video;
-    $("videoSource").disabled = !video;
+    var picker = $("videoSource");
+    picker.querySelectorAll("[data-video]").forEach(function (option) {
+      option.hidden = !video;
+      option.disabled = !video;
+    });
+    if (picker.selectedOptions[0]?.disabled) picker.value = "library";
+    showSourceMessage();
     if (!file) return;
     $("mp3Name").textContent = file.name;
     var mb = (file.size / 1048576).toFixed(1).replace(".", ",") + " MB";
@@ -642,7 +673,8 @@ section { margin-top: 56px; }
     if (old && old._sig === sig) return;
     var name = TEMPLATE_NAMES[c.template] || c.template || "Clip";
     if (c.source === "original") name += " · Video original";
-    if (c.source === "library" && job.source_video) name += " · Bibliotecă";
+    if (c.source === "library" && (job.source_video || job.source_mode === "mixed")) name += " · Bibliotecă";
+    if (c.source === "stock") name += " · Pexels";
     var frame;
     if (c.status === "ok") {
       frame = '<video controls playsinline preload="metadata" src="' + esc(url(c.file)) + '"></video>' +
@@ -664,6 +696,13 @@ section { margin-top: 56px; }
       "</div>"
     );
     node._sig = sig;
+    if (c.source === "stock") {
+      var source = el('<div class="label">Fundal: <a target="_blank" rel="noopener noreferrer">Pexels</a></div>');
+      var credit = source.querySelector("a");
+      credit.href = c.stock_material?.url || "https://www.pexels.com/";
+      if (c.stock_material?.author) credit.textContent += " · " + c.stock_material.author;
+      node.querySelector(".info").append(source);
+    }
     if (c.status === "ok" && c.file && MODE === "live") {
       var choice = el('<label><input type="checkbox"> Păstrează în ZIP</label>');
       var checkbox = choice.querySelector("input");

@@ -23,15 +23,21 @@ def load_model():
     if _model is not None:
         return _model
 
-    # Pe Windows, torch trebuie importat înaintea lui faster_whisper,
-    # ca să încarce bibliotecile CUDA.
-    import torch
+    cuda = False
+    if os.getenv("HOOKLAB_WHISPER_DEVICE", "").lower() != "cpu":
+        # Pe Windows, importul torch pregătește bibliotecile CUDA, dacă există.
+        try:
+            import torch
+            cuda = torch.cuda.is_available()
+        except (ImportError, OSError):
+            pass
     from faster_whisper import WhisperModel
 
-    if torch.cuda.is_available():
-        _model = WhisperModel("large-v3", device="cuda", compute_type="int8_float16")
+    model = os.getenv("HOOKLAB_WHISPER_MODEL")
+    if cuda:
+        _model = WhisperModel(model or "large-v3", device="cuda", compute_type="int8_float16")
     else:
-        _model = WhisperModel("medium", device="cpu", compute_type="int8")
+        _model = WhisperModel(model or "medium", device="cpu", compute_type="int8")
     return _model
 
 
