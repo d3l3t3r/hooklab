@@ -22,10 +22,10 @@ Acest fișier e **contractul tehnic**. Claude Code îl citește la începutul fi
 | `title` | nu | text, de exemplu „Titlul piesei” |
 | `language` | nu | `ro`, `en` sau `auto` (implicit `auto`) |
 | `vibe` | nu | `auto`, `party`, `summer`, `sad`, `night`, `love` (implicit `auto`) |
-| `font` | nu | `montserrat` sau `anton` (implicit `montserrat`). **Ultima prioritate:** se adaugă doar dacă la 16:30 restul merge |
+| `font` | nu | `montserrat` sau `anton` pentru karaoke (implicit `montserrat`) |
 
 **Output (în `outputs/<job_id>/`):**
-- 9 clipuri MP4: 3 hook-uri × 3 stiluri (`karaoke`, `pov`, `beatcut`), 1080×1920, 30 fps, 8–20 secunde;
+- Până la 9 clipuri MP4 în planul complet, pentru 3 hook-uri și șabloanele `karaoke`, `pov`, `beatcut`. Versiunea curentă exportă karaoke pentru momentele cu voce. Fiecare clip are 1080×1920, 30 fps și 8–20 secunde;
 - lângă fiecare clip, `clip_XX_credits.txt` cu sursa fundalului;
 - `texte.txt` cu toate caption-urile și hashtag-urile;
 - `job.json` cu tot ce s-a calculat (formatul din `fake_job.json`);
@@ -81,9 +81,9 @@ Fiecare om modifică **doar fișierele lui**. Așa nu apar conflicte în Git.
 
 ### 4.2 Durata clipului
 - Fiecare hook începe pe un `downbeat` și durează un număr întreg de măsuri.
-- Se încearcă 8 măsuri, apoi 4. Se alege varianta cu durata **între 8 și 20 de secunde**, cât mai aproape de 15. Dacă niciuna nu încape, se ia numărul de măsuri cel mai apropiat de 15 secunde, limitat la 8–20.
+- Dintre variantele de 8 și 4 măsuri care produc trei fragmente fără suprapunere, se preferă durata cea mai apropiată de 15 s, în intervalul 8–20 s. Dacă niciuna nu permite trei fragmente, se încearcă alte durate întregi în măsuri, în același interval.
 - Candidații sunt fragmente care încep pe fiecare `downbeat` și **se termină înainte de sfârșitul piesei**.
-- **Piese fără ritm clar** (sub 16 beat-uri găsite): candidații sunt fragmente de 15 s la fiecare 2 s, cu `bars = 0`. Aplicația nu se oprește la nicio piesă.
+- **Piese fără ritm clar** (sub 16 beat-uri), sau fără trei fragmente aliniate posibile: se folosesc fragmente de 15 s la fiecare 2 s, cu `bars = 0`. Dacă nici acestea nu încap de trei ori, se folosește durata `min(15 s, durata piesei / 3)` și se includ trei intervale consecutive. Piesele sub 30 s sunt respinse.
 
 ### 4.3 Hook Score (0–10)
 Pentru fiecare fragment candidat:
@@ -111,6 +111,7 @@ Pentru fiecare fragment candidat:
 După ce `lyrics.py` dă cuvintele fiecărui hook:
 - dacă startul taie un cuvânt (startul cade între `start` și `end` al unui cuvânt), hook-ul se mută la `downbeat`-ul anterior, cu aceeași durată;
 - `has_vocals = true` dacă în hook sunt cel puțin 4 cuvinte;
+- dacă nu există un downbeat anterior, începutul rămâne la poziția inițială, iar cuvântul incomplet este exclus din subtitrare;
 - `hooks[i].words` primește doar cuvintele din intervalul final, cu timpi **absoluți** (secunde de la începutul piesei).
 
 `assets/chorus.txt` are secunda refrenului notată de om pentru piesele de test. `hooks.py` o folosește doar în testul din linia de comandă.
@@ -122,12 +123,12 @@ După ce `lyrics.py` dă cuvintele fiecărui hook:
 - Whisper transcrie **doar hook-urile**, fiecare cu **4 secunde în plus înainte** (cât să acopere și mutarea cu o măsură din `refine_hooks`) și 2 secunde după. Audio-ul se încarcă o singură dată cu `faster_whisper.decode_audio(mp3_path, sampling_rate=16000)` și se taie din array.
 - `language`: `ro` sau `en` se dau direct lui Whisper. La `auto`, limba se detectează pe primul hook și apoi se fixează pentru celelalte.
 - Modelul: `large-v3` pe `cuda` cu `int8_float16` (Gaming are 4 GB de memorie video), altfel `medium` pe `cpu` cu `int8`. Pe Windows se importă `torch` înainte de `faster_whisper`.
-- `word_timestamps=True`, `vad_filter=True`. Se păstrează doar cuvintele cu `probability ≥ 0,3` (pe bucățile instrumentale, Whisper poate inventa text).
+- `word_timestamps=True`, `vad_filter=True`. Se păstrează doar cuvintele cu `probability ≥ 0,3`. Pentru cuvintele sub prag se păstrează intervalul pentru verificare manuală, iar textul estimat se elimină. Intervalele apropiate la cel mult 0,3 s se reunesc.
 - **Demucs e oprit implicit și nu e în `requirements.txt`** (instalarea lui poate schimba versiunea de torch). Pornește doar cu `HOOKLAB_DEMUCS=1`, după `pip install demucs` (prin `sys.executable -m demucs --two-stems=vocals`).
 - **Versurile corecte:** dacă există `lyrics_txt`, pentru fiecare hook se caută în fișier bucata care se potrivește cel mai bine cu ce a auzit Whisper (`difflib.SequenceMatcher` pe cuvinte normalizate: litere mici, fără diacritice, fără punctuație). Unde potrivirea e cuvânt-la-cuvânt, se afișează cuvântul din fișier, cu timpii de la Whisper.
 - Modelul se încarcă o singură dată (variabilă globală). Funcția `load_model()` e separată, ca serverul să o poată apela la pornire.
 - Fiecare `word` e curățat de spații la capete (Whisper le dă cu spațiu în față).
-- Rezultatul: `{"language": "ro", "words_by_hook": [[{"word","start","end"}, ...], [...], [...]]}`, salvat și în `out_dir/words.json` (cache).
+- Rezultatul conține `language`, `words_by_hook` (liste de `{word, start, end}`) și `review_by_hook` (liste de `{start, end}`, în secunde absolute). Se salvează în `out_dir/words.json`. Pipeline-ul limitează intervalele de verificare la fiecare hook și le expune în `lyrics_review`. Dacă transcrierea eșuează, pipeline-ul continuă cu un mesaj de eroare pe card, iar utilizatorul poate introduce versurile manual.
 
 ---
 
@@ -273,7 +274,7 @@ Un singur accent: auriul apare **doar** pe butonul principal, pe Hook Score, pe 
 - Încarcă un MP3 și selectează limba, vibe-ul și fontul. Cardul momentului afișează versurile temporizate. Dacă transcrierea are încredere scăzută, cardul afișează „Verificare manuală necesară” și intervalele exacte. O transcriere eșuată și lipsa cuvintelor suficiente pentru karaoke au mesaje distincte.
 - După procesare, deschide „Corectează intervalul și versurile”. Introdu începutul și sfârșitul în secunde. Pentru karaoke, scrie câte un cuvânt pe rând, cu timpi absoluți în piesă, de exemplu `12.30 12.60 iubire`. Poți asculta intervalul înainte de salvare sau încărca din nou propunerea automată.
 - Salvarea verifică intervalul de 8–20 s și timpii cuvintelor. Regenerează clipurile momentului cu șabloanele, fundalurile și setările jobului. Dacă regenerarea eșuează, versiunea anterioară rămâne disponibilă. Un clip eșuat poate fi reîncercat individual. Dacă pagina pierde legătura cu serverul, afișează un mesaj și încearcă automat să reia actualizarea.
-- API: `PATCH /jobs/{job_id}/hooks/{hook_index}` primește `{start, end, words: [{word, start, end}]}`. `POST /jobs/{job_id}/clips/{clip_id}/retry` reîncearcă un clip. Pentru o regenerare, `GET /jobs/{job_id}` include `revision.status` (`pending`, `ok` sau `error`) și `revision.message`. Avertizările pe moment sunt în `lyrics_status` și `lyrics_review`.
+- API: `PATCH /jobs/{job_id}/hooks/{hook_index}` primește `{start, end, words: [{word, start, end}]}`. `POST /jobs/{job_id}/clips/{clip_id}/retry` reîncearcă un clip. Pentru o regenerare, `GET /jobs/{job_id}` include `revision.status` (`pending`, `ok` sau `error`) și `revision.message`. Starea versurilor pe moment este `lyrics_status` (`ready`, `no_vocals`, `needs_review`, `error`, `simulated` sau `manual`). `lyrics_review` conține intervalele de verificat.
 - `assets/chorus.txt` conține repere manuale pentru testul detecției refrenelor. La upload poți furniza separat un fișier de versuri pentru a îmbunătăți transcrierea automată.
 
 ## 9. Modurile de lucru
