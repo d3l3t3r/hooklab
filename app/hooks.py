@@ -1,0 +1,248 @@
+"""Detect and rank musical excerpts for Hooklab."""
+
+import argparse
+from pathlib import Path
+from time import perf_counter
+
+import librosa
+import numpy as np
+
+
+SAMPLE_RATE = 22050
+HOP_LENGTH = 512
+MIN_DURATION = 30
+SIM_PRAG = 0.8
+HOOK_TYPES = (
+    ("refren", "Refren", "karaoke"),
+    ("crestere", "Creștere", "beatcut"),
+    ("distinct", "Moment distinct", "pov"),
+)
+
+
+def _percentiles(values):
+    unique, inverse, counts = np.unique(
+        values, return_inverse=True, return_counts=True
+    )
+    if len(unique) == 1:
+        return np.zeros(len(values))
+    ranks = np.cumsum(counts) - (counts + 1) / 2
+    return (10 * (ranks - ranks[0]) / (ranks[-1] - ranks[0]))[inverse]
+
+
+def _fits(starts, length, occupied, needed):
+    """Earliest-finish scheduling for equal-length candidates."""
+    for start in starts:
+        if all(start + length <= left + 1e-8 or start >= right - 1e-8
+               for left, right in occupied):
+            occupied = (*occupied, (start, start + length))
+            needed -= 1
+            if needed == 0:
+                return True
+    return False
+
+
+def _select(starts, length, measure, score, contrast, similarity):
+    def interval(start):
+        return (start, start + length)
+
+    chorus = next(
+        i for i in np.argsort(-score, kind="stable")
+        if _fits(starts, length, (interval(starts[i]),), 2)
+    )
+    chorus_window = interval(starts[chorus])
+    growth_options = []
+    for i, start in enumerate(starts):
+        if not (start + length <= chorus_window[0] + 1e-8
+                or start >= chorus_window[1] - 1e-8):
+            continue
+        shifted = max(0.0, start - measure)
+        for final_start in dict.fromkeys((shifted, start)):
+            if not (final_start + length <= chorus_window[0] + 1e-8
+                    or final_start >= chorus_window[1] - 1e-8):
+                continue
+            if _fits(starts, length, (chorus_window, interval(final_start)), 1):
+                growth_options.append((i, final_start))
+                break
+
+    def growth_rank(option):
+        i, _ = option
+        sim = similarity[chorus, i]
+        return (sim < SIM_PRAG, contrast[i] if sim < SIM_PRAG else -sim)
+
+    growth, growth_start = max(growth_options, key=growth_rank)
+    return chorus, growth, growth_start
+
+
+def _analyse(mp3_path):
+    audio, sr = librosa.load(mp3_path, sr=SAMPLE_RATE, mono=True)
+    duration = len(audio) / sr
+    result = {"hooks": [], "beats": [], "downbeats": [], "duration": round(duration, 2)}
+    if duration < MIN_DURATION:
+        # Rounding must not move a rejected track across the pipeline's cutoff.
+        result["duration"] = min(result["duration"], MIN_DURATION - 0.01)
+        return result, []
+
+    onset = librosa.onset.onset_strength(y=audio, sr=sr, hop_length=HOP_LENGTH)
+    _, beat_frames = librosa.beat.beat_track(
+        onset_envelope=onset, sr=sr, hop_length=HOP_LENGTH
+    )
+    beat_frames = beat_frames[beat_frames < len(onset)]
+    beats = librosa.frames_to_time(beat_frames, sr=sr, hop_length=HOP_LENGTH)
+    phase = max(range(4), key=lambda p: onset[beat_frames[p::4]].sum())
+    downbeats = beats[phase::4]
+    rhythmic = len(beats) >= 16
+    measure = float(np.diff(downbeats).mean()) if rhythmic else 0.0
+    bars = 0
+    length = 15.0
+    if rhythmic:
+        preferred = [count for count in (8, 4) if 8 <= count * measure <= 20]
+        if not preferred:
+            min_bars = max(1, int(np.ceil(8 / measure)))
+            max_bars = int(20 / measure)
+            if min_bars <= max_bars:
+                preferred = [min(max_bars, max(min_bars, round(15 / measure)))]
+        if preferred:
+            bars = min(preferred, key=lambda count: abs(count * measure - 15))
+            length = bars * measure
+
+    starts = downbeats if bars else np.arange(0, duration, 2.0)
+    starts = starts[starts + length <= duration + 1e-8]
+    if not _fits(starts, length, (), 3):
+        # A short track may need shorter windows to fit three distinct excerpts.
+        bars = 0
+        length = min(15.0, duration / 3)
+        starts = np.union1d(np.arange(0, duration - length + 1e-8, 2.0),
+                            length * np.arange(3))
+
+    chroma = librosa.feature.chroma_stft(y=audio, sr=sr, hop_length=HOP_LENGTH)
+    if rhythmic:
+        boundaries = np.unique(np.r_[0, beat_frames[beat_frames < chroma.shape[1]],
+                                     chroma.shape[1]])
+    else:
+        boundaries = np.arange(chroma.shape[1] + 1)
+    if rhythmic:
+        chroma = librosa.util.sync(chroma, boundaries, pad=False)
+    chroma -= chroma.mean(axis=0, keepdims=True)
+    chroma = librosa.util.normalize(chroma, norm=2, axis=0)
+    rms = librosa.feature.rms(y=audio, hop_length=HOP_LENGTH)[0]
+    frames_per_second = sr / HOP_LENGTH
+    sample_count = bars * 4 if bars else 32
+
+    def chroma_excerpt(start):
+        if bars:
+            left = np.searchsorted(beats, start - 1e-8)
+            right = min(left + sample_count, np.searchsorted(beats, start + length))
+            indices = np.searchsorted(boundaries[1:], beat_frames[left:right], side="right")
+            excerpt = np.zeros((chroma.shape[0], sample_count), dtype=chroma.dtype)
+            excerpt[:, :len(indices)] = chroma[:, np.minimum(indices, chroma.shape[1] - 1)]
+            return excerpt.ravel()
+        times = start + length * np.arange(sample_count) / sample_count
+        frames = np.rint(times * frames_per_second).astype(int)
+        indices = np.searchsorted(boundaries[1:], frames, side="right")
+        return chroma[:, np.minimum(indices, chroma.shape[1] - 1)].ravel()
+
+    def mean_rms(start, end):
+        left = round(max(0.0, start) * frames_per_second)
+        right = round(end * frames_per_second)
+        return float(rms[left:right].mean()) if right > left else 0.0
+
+    vectors = np.stack([chroma_excerpt(start) for start in starts])
+    similarities = np.clip(vectors @ vectors.T / sample_count, -1, 1)
+    separated = np.abs(starts[:, None] - starts) >= length - 1e-8
+    repetition_raw = np.max(np.where(separated, similarities, -np.inf), axis=1)
+    repetition = _percentiles(np.where(np.isfinite(repetition_raw), repetition_raw, -1))
+    energy = _percentiles([mean_rms(s, s + length) for s in starts])
+    contrast = _percentiles([
+        mean_rms(s, s + 2) / (mean_rms(s - 2, s) + 1e-6) for s in starts
+    ])
+    edge = (starts < 10) | (starts + length > duration - 10)
+    scores = np.clip(np.round(0.5 * repetition + 0.3 * energy + 0.2 * contrast - 3 * edge, 1), 0, 10)
+    chorus, growth, growth_start = _select(
+        starts, length, measure if bars else 0.0, scores, contrast, similarities
+    )
+    growth_vector = chroma_excerpt(growth_start)
+    growth_sim = np.clip(vectors @ growth_vector / sample_count, -1, 1)
+    similarity_to_selected = np.maximum(similarities[chorus], growth_sim)
+    distinct_options = np.flatnonzero(
+        separated[chorus] & (np.abs(starts - growth_start) >= length - 1e-8)
+    )
+    distinct = max(distinct_options, key=lambda i: (
+        similarity_to_selected[i] < SIM_PRAG,
+        energy[i] if similarity_to_selected[i] < SIM_PRAG else -similarity_to_selected[i],
+    ))
+
+    for index, (candidate, start) in enumerate(
+        ((chorus, starts[chorus]), (growth, growth_start), (distinct, starts[distinct]))
+    ):
+        hook_type, label, suggested = HOOK_TYPES[index]
+        reason = (
+            f"Secțiune repetată, cu repetitivitate {repetition[candidate]:.1f}/10.",
+            f"Creștere de energie, cu contrast {contrast[candidate]:.1f}/10.",
+            f"Moment distinct, cu energie {energy[candidate]:.1f}/10.",
+        )[index]
+        result["hooks"].append({
+            "index": index,
+            "type": hook_type,
+            "label": label,
+            "start": round(float(start), 2),
+            "end": round(float(start + length), 2),
+            "duration": round(length, 2),
+            "bars": bars,
+            "score": float(scores[candidate]),
+            "repetition": round(float(repetition[candidate]), 2),
+            "energy": round(float(energy[candidate]), 2),
+            "contrast": round(float(contrast[candidate]), 2),
+            "reason": reason,
+            "suggested": suggested,
+            "has_vocals": True,
+            "words": [],
+        })
+    result["beats"] = np.round(beats, 2).tolist()
+    result["downbeats"] = np.round(downbeats, 2).tolist()
+    return result, [growth_sim[chorus], similarities[chorus, distinct], growth_sim[distinct]]
+
+
+def find_hooks(mp3_path):
+    """Return Hooks, beat timings and track duration for the pipeline."""
+    result, _ = _analyse(mp3_path)
+    return result
+
+
+def _time_label(seconds):
+    minutes, remainder = divmod(int(seconds), 60)
+    return f"{minutes}:{remainder:02d}"
+
+
+def _main():
+    parser = argparse.ArgumentParser(description="Găsește hook-urile unei piese.")
+    parser.add_argument("mp3", type=Path)
+    args = parser.parse_args()
+    started = perf_counter()
+    result, similarities = _analyse(args.mp3)
+    for hook in result["hooks"]:
+        print(
+            f'{hook["label"]} {_time_label(hook["start"])}–{_time_label(hook["end"])} '
+            f'| Hook Score {hook["score"]:.1f} | repetitivitate {hook["repetition"]:.2f} '
+            f'| energie {hook["energy"]:.2f} | contrast {hook["contrast"]:.2f} '
+            f'| {hook["reason"]}'
+        )
+    for pair, similarity in zip(("0–1", "0–2", "1–2"), similarities):
+        print(f"Similaritate {pair}: {similarity:.2f}")
+    print(f"Analiză: {perf_counter() - started:.2f} s")
+    if not result["hooks"]:
+        print(f"Piesa e prea scurtă (minimum {MIN_DURATION} de secunde).")
+        return
+    reference = Path(__file__).resolve().parents[1] / "assets" / "chorus.txt"
+    if reference.is_file():
+        for entry in reference.read_text(encoding="utf-8").splitlines():
+            entry = entry.split("#", 1)[0].strip()
+            name, _, stamp = entry.rpartition(" ")
+            if name.casefold() == args.mp3.stem.casefold():
+                minutes, seconds = map(int, stamp.split(":"))
+                difference = result["hooks"][0]["start"] - (minutes * 60 + seconds)
+                print(f"Diferență față de refrenul notat: {difference:+.2f} s")
+                break
+
+
+if __name__ == "__main__":
+    _main()
