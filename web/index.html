@@ -346,6 +346,9 @@ section { margin-top: 56px; }
     { m: "VIDEO", cat: "CLIP", title: "Fișierul video nu se încarcă",
       what: "Clipul apare în job, dar fișierul .mp4 nu există pe disc. În modul <code>?fake=1</code> e normal: datele de test nu au clipuri reale.",
       fix: "Pentru clipuri reale, urcă o piesă fără <code>?fake=1</code> în adresă." },
+    { m: "PROBA_CLIP", cat: "PROBĂ · INFO, NU E EROARE", title: "Clip de probă (fără video)",
+      what: "Serverul rulează cu <code>HOOKLAB_FAKE=1</code>: trece prin toți pașii cu date de test, dar nu face clipuri video. În ZIP intră doar creditele și <code>texte.txt</code>.",
+      fix: "E normal pe laptopurile fără placă video. Clipuri reale se fac pe Gaming sau Varu-dezosatu, cu serverul pornit fără <code>HOOKLAB_FAKE</code>." },
     { m: "Nu există încă un rezultat salvat", cat: "DEMO", title: "Nu există rezultatul demo",
       what: "<code>?demo=1</code> arată un job salvat dinainte, dar folderul <code>backup/demo1/</code> lipsește sau nu are <code>job.json</code>.",
       fix: "Copiază un folder reușit din <code>outputs/&lt;id&gt;/</code> în <code>backup/demo1/</code>, sau deschide pagina fără <code>?demo=1</code>." },
@@ -599,8 +602,13 @@ section { margin-top: 56px; }
     var sig = c.status + "|" + c.file + "|" + c.caption;
     if (old && old._sig === sig) return;
     var name = TEMPLATE_NAMES[c.template] || c.template || "Clip";
-    var frame;
-    if (c.status === "ok") {
+    var frame, hasFile = !!c.file;
+    if (c.status === "ok" && !hasFile) {
+      // HOOKLAB_FAKE=1: serverul marchează clipul gata, dar nu face video
+      frame = '<div class="ph"><div>clip de probă<small>Serverul rulează în modul de probă (HOOKLAB_FAKE=1), ' +
+              'care nu generează video. Pe laptopul care randează, aici apare clipul. ' +
+              '<a href="#help" data-help>ce înseamnă?</a></small></div></div>';
+    } else if (c.status === "ok") {
       frame = '<video controls playsinline preload="metadata" src="' + esc(url(c.file)) + '"></video>' +
               '<div class="ph" hidden><div>fișierul video nu se încarcă<small>' +
               (MODE === "fake" ? "Normal în modul ?fake=1: datele de test nu au clipuri reale." :
@@ -618,7 +626,7 @@ section { margin-top: 56px; }
         '<div class="info"><h4>' + esc(name) + '</h4><div class="cap">' + esc(c.caption || "") + "</div>" +
           '<div class="acts">' +
             '<button class="btn" type="button" data-copy>COPIAZĂ</button>' +
-            '<a class="btn' + (c.status === "ok" ? "" : " off") + '" href="' + esc(url(c.file)) + '" download>DESCARCĂ</a>' +
+            '<a class="btn' + (c.status === "ok" && hasFile ? "" : " off") + '" href="' + esc(url(c.file)) + '" download>DESCARCĂ</a>' +
           "</div>" +
         "</div>" +
       "</div>"
@@ -751,7 +759,8 @@ section { margin-top: 56px; }
                     render: "Se generează clipul " + Math.min(total, ready + 1) + " din " + total, done: "Gata: " + total + " clipuri generate" }[step] };
           if (p < 12) job.hooks = [];
           if (p < 50) job.clips = [];
-          else job.clips.forEach(function (c, i) { if (i >= ready && step !== "done") c.status = "pending"; });
+          // datele de test nu au fișiere video: clipurile apar ca „clip de probă”
+          else job.clips.forEach(function (c, i) { c.file = null; if (i >= ready && step !== "done") c.status = "pending"; });
           render(job);
           if (p < 100) setTimeout(frame, 250);
         })();
