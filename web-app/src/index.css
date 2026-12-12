@@ -1,0 +1,33 @@
+@import "tailwindcss";
+
+@theme inline {
+  --color-background: #0b0b0c;
+  --color-foreground: #f5f5f2;
+  --color-primary: #e0c265;
+  --color-primary-foreground: #191919;
+  --color-secondary: #1a1a1d;
+}
+
+.hooklab-intro {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  display: grid;
+  place-items: center;
+  isolation: isolate;
+}
+
+.hooklab-intro-panel { position:absolute; inset:0; z-index:-1; }
+.hooklab-intro-left { background:#0b0b0c; clip-path:polygon(0 0,56% 0,44% 100%,0 100%); }
+.hooklab-intro-right { background:#141416; clip-path:polygon(56% 0,100% 0,100% 100%,44% 100%); }
+.hooklab-animated-word { perspective:700px; min-width:10ch; display:inline-grid; }
+.hooklab-animated-word > span { grid-area:1 / 1; transform-origin:center; backface-visibility:hidden; }
+
+@keyframes hooklab-tileIn {
+  from { opacity:0; transform:perspective(700px) translateY(10px) rotateY(-12deg); }
+  to { opacity:1; transform:perspective(700px) translateY(0) rotateY(0); }
+}
+
+@media (prefers-reduced-motion:no-preference) {
+  #app .clip:not(.clip-updated) { animation:hooklab-tileIn .45s cubic-bezier(.22,1,.36,1) both; }
+}

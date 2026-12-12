@@ -836,12 +836,22 @@ def fake_job():
     return FileResponse(ROOT / "fake_job.json", media_type="application/json")
 
 
+WEB_BUILD = ROOT / "web-app" / "dist"
+
+
 @app.get("/")
+@app.get("/web-app/")
 def index():
-    page = ROOT / "web" / "index.html"
+    page = WEB_BUILD / "index.html"
     if not page.is_file():
-        raise HTTPException(404, "Pagina web/index.html nu există încă.")
+        page = ROOT / "web" / "index.html"
+    if not page.is_file():
+        raise HTTPException(404, "Pagina HookLab lipsește.")
     return FileResponse(page, media_type="text/html", headers={"Cache-Control": "no-cache"})
+
+
+if (WEB_BUILD / "assets").is_dir():
+    app.mount("/web-app/assets", StaticFiles(directory=WEB_BUILD / "assets"), name="web-app-assets")
 
 
 # fișiere statice (StaticFiles/FileResponse răspund cu 206 la cereri Range)

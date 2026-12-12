@@ -12,3 +12,5 @@ __pycache__/
 *.[mM][pP]3
 *.[mM][pP]4
 *.[zZ][iI][pP]
+
+/web-app/node_modules/

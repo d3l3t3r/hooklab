@@ -420,14 +420,18 @@ section { margin-top: 56px; }
 
   // Liniile din interfața final urmăresc progresul generării.
   var waveCanvas = $("heroWaves"), waveContext = waveCanvas.getContext("2d");
-  var waveProgress = 0;
+  var waveProgress = 0, wavePhase = 0;
   function drawHeroWaves() {
     if (!waveContext || !waveCanvas.clientWidth) return;
     var width = waveCanvas.clientWidth, height = waveCanvas.clientHeight;
     var scale = Math.min(window.devicePixelRatio || 1, 2);
-    waveCanvas.width = width * scale;
-    waveCanvas.height = height * scale;
+    var pixelWidth = Math.round(width * scale), pixelHeight = Math.round(height * scale);
+    if (waveCanvas.width !== pixelWidth || waveCanvas.height !== pixelHeight) {
+      waveCanvas.width = pixelWidth;
+      waveCanvas.height = pixelHeight;
+    }
     waveContext.setTransform(scale, 0, 0, scale, 0, 0);
+    waveContext.clearRect(0, 0, width, height);
     var gradient = waveContext.createLinearGradient(0, 0, width, 0);
     gradient.addColorStop(0, "transparent");
     gradient.addColorStop(.24, "#a6946733");
@@ -437,7 +441,7 @@ section { margin-top: 56px; }
     for (var line = 0; line < 22; line++) {
       waveContext.beginPath();
       for (var x = 0; x <= width + 8; x += 8) {
-        var phase = x / width * 6 + line / 8 + waveProgress / 40;
+        var phase = x / width * 6 + line / 8 + waveProgress / 40 + wavePhase;
         var y = height * (.15 + line * .033) + Math.sin(phase) * 15 + Math.cos(phase * 1.7) * 6;
         if (x === 0) waveContext.moveTo(x, y); else waveContext.lineTo(x, y);
       }
@@ -445,6 +449,17 @@ section { margin-top: 56px; }
     }
   }
   new ResizeObserver(drawHeroWaves).observe(waveCanvas);
+  if (!reduced && params.get("view") !== "history") {
+    var lastWaveFrame = 0;
+    requestAnimationFrame(function tick(now) {
+      if (!document.hidden && now - lastWaveFrame >= 33) {
+        lastWaveFrame = now;
+        wavePhase = now / 1800;
+        drawHeroWaves();
+      }
+      requestAnimationFrame(tick);
+    });
+  }
 
   // ---------- logo: eprubeta se umple cu progresul ----------
   var liquid = document.querySelector("#logo .hl-liquid");

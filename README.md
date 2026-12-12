@@ -327,6 +327,19 @@ Aplicația se deschide în browser la `http://localhost:8000`.
 
 **Fișiere locale.** Piesele, fundalurile, fonturile, exporturile și datele de istoric se păstrează local. Înainte de publicarea repository-ului verifică și istoricul tuturor ramurilor. Regulile din `.gitignore` se aplică fișierelor noi.
 
+### Frontend React
+
+Serverul FastAPI servește buildul Vite din `web-app/dist/` la `/` și `/web-app/`. React gestionează interfața animată din `web-app/src/`, cu Motion, Tailwind CSS v4 și componente shadcn/ui. Formularul, playerul, editarea versurilor și Istoricul folosesc fluxul comun din `web/index.html`, pe care Vite îl include în build. Fișierul HTML rămâne disponibil și ca rezervă pentru pornirea serverului fără build.
+
+Pe Gaming, buildul compilat vine odată cu `git pull --ff-only origin main`. Repornește Uvicorn și deschide `http://localhost:8000/`. Node și pnpm sunt necesare pentru dezvoltare frontend. Pentru modificări, folosește Node 22.12+ și pnpm, apoi din rădăcina repository-ului:
+
+```powershell
+pnpm --dir web-app install --frozen-lockfile
+pnpm --dir web-app build
+```
+
+Pentru dezvoltare cu actualizare automată, pornește FastAPI pe portul 8000 și rulează `pnpm --dir web-app dev`. Deschide adresa `/web-app/` afișată de Vite. Atunci când schimbi frontendul sau `web/index.html`, construiește din nou buildul și include `web-app/dist/` în commit.
+
 **Verificare pe Gaming după actualizare:** rulează `git fetch origin` și `git pull --ff-only origin main` în folderul Hooklab. Repornește serverul din acel folder. Verifică `ffmpeg -version`, `ffprobe -version` și `python -c "import faster_whisper"` în mediul virtual folosit pentru Uvicorn. Păstrează fundalurile MP4 în `assets/backgrounds/` și fonturile din kit în `assets/fonts/`. Pentru Stock online, configurează `PEXELS_API_KEY` în mediul serverului sau în fișierul local `.env`.
 
 Încarcă întâi un MP3 cu voce și alege biblioteca locală. Verifică transcrierea temporizată, redarea unui tile din Creștere, corecția manuală și exportul ZIP. Încarcă apoi un MP4 cu sunet și verifică preview-ul sursei originale și al bibliotecii. Cu Pexels configurat, testează și o variantă stock. Prima rulare Whisper poate descărca modelul.
