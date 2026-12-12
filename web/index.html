@@ -219,14 +219,14 @@ section { margin-top: 56px; }
         <div class="ico">♪</div>
         <div>
           <div class="name" id="mp3Name">Alege un MP3 sau MP4</div>
-          <div class="meta" id="mp3Meta">trage fișierul aici sau apasă · maximum 50 MB, minimum 30 s</div>
+          <div class="meta" id="mp3Meta">trage fișierul aici sau apasă · MP3 până la 50 MB · MP4 până la 500 MB · minimum 30 s</div>
         </div>
       </label>
       <div class="fields">
         <label class="field"><span class="label">Artist</span><input name="artist" placeholder="Nume Artist"></label>
         <label class="field"><span class="label">Titlu</span><input name="title" placeholder="Titlul piesei"></label>
         <label class="field"><span class="label">Limba</span>
-          <select name="language"><option value="auto">Automat</option><option value="ro">Română</option><option value="en">Engleză</option></select>
+          <select name="language"><option value="auto">Automat</option><option value="ro">Română</option><option value="en">Engleză</option><option value="es">Spaniolă</option></select>
         </label>
         <label class="field"><span class="label">Vibe</span>
           <select name="vibe"><option value="auto">Auto</option><option value="party">Party</option><option value="summer">Summer</option><option value="sad">Sad</option><option value="night">Night</option><option value="love">Love</option></select>
@@ -437,7 +437,12 @@ section { margin-top: 56px; }
     if (!f) return inputError("no_file", "Alege un fișier MP3 sau MP4.");
     if (!f.size) return inputError("empty_file", "Fișierul încărcat e gol.", f);
     if (!/\.(mp3|mp4)$/i.test(f.name)) return inputError("wrong_type", "Fișierul trebuie să fie MP3 sau MP4.", f);
-    if (f.size > 50 * 1048576) return inputError("too_large", "Fișierul e prea mare (maximum 50 MB).", f);
+    var isVideo = /\.mp4$/i.test(f.name);
+    var limit = isVideo ? 500 : 50;
+    if (f.size > limit * 1048576) {
+      return inputError(isVideo ? "video_too_large" : "too_large",
+        "Fișierul e prea mare (maximum " + limit + " MB).", f);
+    }
     if (MODE === "fake") return startFake();
 
     busy(true);
@@ -873,8 +878,9 @@ section { margin-top: 56px; }
     if (c.source === "stock") name += " · Pexels";
     var h = (job.hooks || []).find(function (hook) { return hook.index === c.hook_index; });
     var meta = h ? mmss(h.start) + "–" + mmss(h.end) + (job.font ? " · " + job.font : "") : "";
-    var sig = JSON.stringify([c.status, c.file, c.caption, c.error, name, meta, c.stock_material]);
+    var sig = JSON.stringify([c.status, c.file, c.error, name, meta, c.stock_material]);
     if (old && old._sig === sig) {
+      old.querySelector(".cap").textContent = c.caption || "";
       syncClipSelection(old, c, canSelect);
       return;
     }
@@ -952,7 +958,7 @@ section { margin-top: 56px; }
     syncClipSelection(node, c, canSelect);
     node.querySelector("[data-copy]").addEventListener("click", function (e) {
       var tags = (state.job && state.job.hashtags || []).join(" ");
-      copy((c.caption || "") + (tags ? "\n\n" + tags : ""), e.currentTarget);
+      copy((node._clip.caption || "") + (tags ? "\n\n" + tags : ""), e.currentTarget);
     });
     if (old) {
       old.querySelector("video")?.pause();

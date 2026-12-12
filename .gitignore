@@ -2,3 +2,13 @@ venv/
 .venv/
 .env
 .hooklab-state/
+__pycache__/
+*.py[cod]
+/outputs/
+/backup/
+/assets/songs/
+/assets/backgrounds/
+/assets/fonts/
+*.[mM][pP]3
+*.[mM][pP]4
+*.[zZ][iI][pP]

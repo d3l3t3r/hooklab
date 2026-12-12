@@ -116,11 +116,11 @@ def _karaoke(words, start, duration, font="montserrat"):
         cursor = left
         words_ass = []
         for begin, finish, value in group:
-            pause = begin - cursor
-            tag = f"{{\\k{pause}}}" if pause > 5 else ""
+            pause = max(0, begin - cursor)
+            tag = f"{{\\k{pause}}}" if pause else ""
             word_length = max(1, finish - max(cursor, begin))
             words_ass.append(f"{tag}{{\\kf{word_length}}}{value}")
-            cursor += max(pause, 0) + word_length if pause > 5 else word_length
+            cursor += pause + word_length
         lines.append(
             f"Dialogue: 0,{_ass_time(left)},{_ass_time(right)},Karaoke,,0,0,0,,"
             r"{\pos(489,1180)}" + " ".join(words_ass)

@@ -16,12 +16,12 @@ Acest fișier e **contractul tehnic**. Claude Code îl citește la începutul fi
 
 | Câmp | Obligatoriu | Valori |
 | --- | --- | --- |
-| `mp3` | da | fișier `.mp3` sau `.mp4`, maximum 50 MB, minimum 30 de secunde. MP4-ul trebuie să aibă imagine și sunet |
+| `mp3` | da | fișier `.mp3` (maximum 50 MB) sau `.mp4` (maximum 500 MB), minimum 30 de secunde. MP4-ul trebuie să aibă imagine și sunet |
 | `source_mode` | nu | `library` (implicit), `stock` sau `mixed` pentru MP3 și MP4. MP4 permite și `original`, `both` (original + local), `original_stock` sau `all` |
 | `lyrics_txt` | nu | fișier `.txt` cu versurile corecte |
 | `artist` | nu | text, de exemplu „Nume Artist” |
 | `title` | nu | text, de exemplu „Titlul piesei” |
-| `language` | nu | `ro`, `en` sau `auto` (implicit `auto`) |
+| `language` | nu | `ro`, `en`, `es` sau `auto` (implicit `auto`) |
 | `vibe` | nu | `auto`, `party`, `summer`, `sad`, `night`, `love` (implicit `auto`) |
 | `font` | nu | `montserrat` sau `anton` pentru karaoke (implicit `montserrat`) |
 
@@ -61,13 +61,13 @@ Fiecare om modifică **doar fișierele lui**. Așa nu apar conflicte în Git.
 | În așteptare | `queued` | – | 0 | „Piesa a fost primită” |
 | Hook-uri | `hooks` | `hooks.find_hooks` | 0–15 | **cardurile celor 3 hook-uri, cu ▶, imediat după pas** |
 | Versuri | `lyrics` | `lyrics.get_words`, apoi `hooks.refine_hooks` | 15–40 | „Se transcriu versurile hook-urilor” |
-| Texte | `captions` | `captions.make_captions` | 40–50 | „Se scriu caption-urile” |
+| Texte | `captions` | `captions.make_captions` | în paralel cu randarea locală | textele apar când răspunde Claude |
 | Clipuri | `render` | `render.render_clip` | 50–100 | clipurile apar pe rând, sub hook-ul lor |
 | Gata | `done` | – | 100 | totul, plus „Descarcă tot (ZIP)” |
 | Eroare | `error` | – | – | `status.text`, un mesaj scurt în română |
 
 - `status.text` descrie pasul în română, de exemplu „Se generează clipul 4 din 9”.
-- **Dacă vibe-ul e ales în formular**, clipurile karaoke pornesc imediat după versuri, în paralel cu pasul de texte (nu au nevoie de caption-uri). **Dacă vibe-ul e `auto`**, toate clipurile pornesc după texte, pentru că fundalurile depind de vibe-ul ales de `captions.py`. Clipurile `pov` și `beatcut` pornesc mereu după texte.
+- Karaoke și beatcut pot începe în paralel cu textele când au fundal disponibil local sau din videoclipul original. Cu vibe automat, aceste clipuri folosesc fundalul găsit pentru versuri sau rezerva `party`. Clipurile POV și cele cu fundal Pexels așteaptă rezultatul pasului de texte. Caption-urile sunt atașate tuturor clipurilor fără întreruperea previzualizării.
 - Dacă și textele vin din rezervă și vibe-ul e `auto`, vibe-ul e `party`.
 - `status.simulated` listează pașii simulați în modul mixt (vezi secțiunea 9).
 
@@ -122,7 +122,7 @@ După ce `lyrics.py` dă cuvintele fiecărui hook:
 ## 5. Versurile (`lyrics.py`)
 
 - Whisper transcrie **întreaga piesă** din audio-ul încărcat o singură dată cu `faster_whisper.decode_audio(mp3_path, sampling_rate=16000)`. Pipeline-ul extrage cuvintele din intervalele hook-urilor, cu 4 secunde înainte și 2 după pentru ajustarea începutului. Dacă unui hook îi lipsesc cuvintele necesare pentru karaoke, încearcă o transcriere locală și o folosește când aceasta recuperează suficiente cuvinte.
-- `language`: `ro` sau `en` se dau direct lui Whisper. La `auto`, limba se detectează pentru piesă.
+- `language`: `ro`, `en` sau `es` se dau direct lui Whisper. La `auto`, limba se detectează pentru piesă.
 - Modelul implicit este `large-v3` pe CUDA când `torch` detectează GPU, altfel `medium` pe CPU cu `int8`. CPU nu necesită `torch`. Pentru o probă locală poți seta `HOOKLAB_WHISPER_DEVICE=cpu` și `HOOKLAB_WHISPER_MODEL=base`. Prima utilizare descarcă modelul în cache.
 - `word_timestamps=True`, `vad_filter=True`. Se păstrează doar cuvintele cu `probability ≥ 0,3`. Pentru cuvintele sub prag se păstrează intervalul pentru verificare manuală, iar textul estimat se elimină. Intervalele apropiate la cel mult 0,3 s se reunesc.
 - **Demucs e oprit implicit și nu e în `requirements.txt`** (instalarea lui poate schimba versiunea de torch). Pornește doar cu `HOOKLAB_DEMUCS=1`, după `pip install demucs` (prin `sys.executable -m demucs --two-stems=vocals`).
@@ -135,12 +135,12 @@ După ce `lyrics.py` dă cuvintele fiecărui hook:
 
 ## 6. Textele (`captions.py`)
 
-- Modelul `claude-sonnet-5-5`, cheia din `.env` (`ANTHROPIC_API_KEY`), timeout 20 de secunde.
+- Modelul `claude-sonnet-5-5`, cheia din `.env` (`ANTHROPIC_API_KEY`), buget de 45 de secunde pentru caption-uri, inclusiv reîncercarea după un JSON invalid.
 - **Totul în limba piesei** (`detected_language`). Dacă nu există versuri (piesă fără voce), textele se fac pe baza artistului, titlului și vibe-ului.
 - Răspunsul cerut e doar JSON: `vibe` (doar dacă nu a fost dat), 5 caption-uri (maximum 100 de caractere, cu artistul și titlul dacă există), 5–8 hashtag-uri, 5 texte POV (maximum 60 de caractere).
 - Hashtag-uri: `#NumeArtist` și `#TitluPiesa` (fără spații și fără diacritice), plus vibe-ul, plus 2–4 generale potrivite limbii (de exemplu `#muzicaromaneasca` la română).
 - Înainte de `json.loads` se scot marcajele de cod markdown. Dacă JSON-ul e invalid, se mai încearcă o dată.
-- **Rezerva** (fără internet, fără credit, eroare): `assets/fallback_captions.json` și `assets/pov_texts.json`, în română dacă limba e `ro`, altfel în engleză. Artistul și titlul se adaugă și la rezervă.
+- **Rezerva** (fără internet, fără credit, eroare): `assets/fallback_captions.json` și `assets/pov_texts.json`, în română, engleză sau spaniolă când limba este acceptată de rezerva locală, cu engleza ca rezervă pentru celelalte limbi. Artistul și titlul se adaugă și la rezervă.
 - **A doua rezervă:** dacă fișierele de rezervă lipsesc sau nu sunt JSON valid, `captions.py` folosește câteva texte scrise direct în cod. Pasul de texte nu are voie să oprească aplicația.
 - Rezultatul: `{"vibe", "captions", "hashtags", "pov_texts", "source": "api" | "fallback"}`. `vibe` e mereu completat: cel primit, altfel cel ales de Claude, la rezervă `party`.
 
@@ -212,7 +212,7 @@ Pentru fiecare clip, `clip_XX_credits.txt` conține: piesa (artist, titlu), fund
 - Pe Windows, `os.replace` poate da `PermissionError` dacă fișierul e citit exact atunci: se reîncearcă de 10 ori la 50 ms. La fel la citirea din `GET /jobs/{job_id}`.
 - Importurile `hooks`, `lyrics`, `captions`, `render` se fac în interiorul funcțiilor, mereu ca `from app import hooks` (serverul și testele rulează din folderul proiectului; așa se leagă toate fișierele într-o singură aplicație). Între ele, modulele se importă la fel (`from app import render`, `from app import beatcut`).
 - La pornire se creează `outputs/` și `backup/` dacă lipsesc.
-- `HOOKLAB_PRELOAD=1`: la pornire se apelează `lyrics.load_model()`, ca primul job să nu aștepte încărcarea Whisper. Implicit e oprit.
+- `HOOKLAB_PRELOAD=1`: la pornire se apelează `lyrics.load_model()`, ca primul job să nu aștepte încărcarea Whisper. Implicit e oprit. Pentru demo, pornește serverul fără `--reload`, așteaptă pornirea Uvicorn și rulează o generare de încălzire înainte de prezentare. Preîncărcarea evită costul încărcării modelului în primul job. Rularea de încălzire verifică și transcrierea, sursele video și randarea pe acel laptop.
 - Dacă un clip eșuează, celelalte merg mai departe. Eroarea completă ajunge în `outputs/<job_id>/error.log`.
 
 ### 8.3 Pagina (`web/index.html`)
@@ -321,6 +321,8 @@ Un singur accent: auriul apare **doar** pe butonul principal, pe Hook Score, pe 
 | Bonus: telefon pe hotspot-ul Gaming | `uvicorn app.server:app --host 0.0.0.0 --port 8000`, telefonul deschide `http://192.168.137.1:8000` |
 
 Aplicația se deschide în browser la `http://localhost:8000`.
+
+**Fișiere locale.** Piesele, fundalurile, fonturile, exporturile și datele de istoric se păstrează local. Înainte de publicarea repository-ului verifică și istoricul tuturor ramurilor. Regulile din `.gitignore` se aplică fișierelor noi.
 
 **Verificare pe Gaming după actualizare:** rulează `git fetch origin` și `git pull --ff-only origin main` în folderul Hooklab. Repornește serverul din acel folder. Verifică `ffmpeg -version`, `ffprobe -version` și `python -c "import faster_whisper"` în mediul virtual folosit pentru Uvicorn. Păstrează fundalurile MP4 în `assets/backgrounds/` și fonturile din kit în `assets/fonts/`. Pentru Stock online, configurează `PEXELS_API_KEY` în mediul serverului sau în fișierul local `.env`.
 

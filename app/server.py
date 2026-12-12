@@ -39,8 +39,10 @@ ROOT = pipeline.ROOT
 os.chdir(ROOT)                      # modulele și ffmpeg lucrează cu căi relative la proiect
 load_dotenv(ROOT / ".env")
 
-MAX_BYTES = 50 * 1024 * 1024
-LANGUAGES = ("ro", "en", "auto")
+MIB = 1024 * 1024
+MAX_BYTES = 50 * MIB
+MAX_VIDEO_BYTES = 500 * MIB
+LANGUAGES = ("ro", "en", "es", "auto")
 VIBES = ("auto", "party", "summer", "sad", "night", "love")
 FONTS = ("montserrat", "anton")
 JOB_ID_RE = re.compile(r"^[A-Za-z0-9_-]+$")
@@ -139,8 +141,8 @@ def _extract_video_audio(job):
     )
 
 
-def _save(upload, dest):
-    """Salvează fișierul urcat, cu limită de 50 MB. Întoarce numărul de octeți."""
+def _save(upload, dest, limit):
+    """Copiază fișierul până la limită și întoarce numărul de octeți citiți."""
     size = 0
     with open(dest, "wb") as out:
         while True:
@@ -148,7 +150,7 @@ def _save(upload, dest):
             if not chunk:
                 break
             size += len(chunk)
-            if size > MAX_BYTES:
+            if size > limit:
                 return size
             out.write(chunk)
     return size
@@ -202,7 +204,7 @@ def create_job(
             raise HTTPException(400, "Fișierul cu versuri trebuie să fie .txt.")
         language, vibe, font = language.strip().lower(), vibe.strip().lower(), font.strip().lower()
         if language not in LANGUAGES:
-            raise HTTPException(400, "Limba trebuie să fie ro, en sau auto.")
+            raise HTTPException(400, "Limba trebuie să fie ro, en, es sau auto.")
         if vibe not in VIBES:
             raise HTTPException(400, "Vibe-ul ales nu există.")
         if font not in FONTS:
@@ -216,13 +218,14 @@ def create_job(
         out_dir = ROOT / "outputs" / job_id
         out_dir.mkdir(parents=True)
 
-        size = _save(mp3, out_dir / ("source.mp4" if video else "song.mp3"))
-        if size > MAX_BYTES:
-            raise HTTPException(400, "Fișierul e prea mare (maximum 50 MB).")
+        limit = MAX_VIDEO_BYTES if video else MAX_BYTES
+        size = _save(mp3, out_dir / ("source.mp4" if video else "song.mp3"), limit)
+        if size > limit:
+            raise HTTPException(400, f"Fișierul e prea mare (maximum {limit // MIB} MB).")
         if size == 0:
             raise HTTPException(400, "Fișierul încărcat e gol.")
         if has_lyrics:
-            size = _save(lyrics_txt, out_dir / "lyrics.txt")
+            size = _save(lyrics_txt, out_dir / "lyrics.txt", MAX_BYTES)
             if size > MAX_BYTES:
                 raise HTTPException(400, "Fișierul cu versuri e prea mare (maximum 50 MB).")
 
@@ -600,7 +603,8 @@ _INPUT_ERRORS = {
     "no_file": "Alege un fișier MP3 sau MP4.",
     "empty_file": "Fișierul încărcat e gol.",
     "wrong_type": "Fișierul trebuie să fie MP3 sau MP4.",
-    "too_large": "Fișierul e prea mare (maximum 50 MB).",
+    "too_large": "Fișierul e prea mare (maximum 50 MB pentru MP3).",
+    "video_too_large": "Fișierul e prea mare (maximum 500 MB pentru MP4).",
 }
 
 

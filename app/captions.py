@@ -14,6 +14,7 @@ Test rapid din folderul proiectului:
 import json
 import os
 import re
+import time
 import unicodedata
 from pathlib import Path
 
@@ -21,7 +22,8 @@ ROOT = Path(__file__).resolve().parent.parent
 ASSETS = ROOT / "assets"
 
 MODEL = "claude-sonnet-5-5"
-TIMEOUT = 20
+TIMEOUT = 45
+LANGUAGE_NAMES = {"ro": "română", "en": "engleză", "es": "spaniolă"}
 VIBES = ("party", "summer", "sad", "night", "love")
 CAPTION_MAX = 100
 POV_MAX = 60
@@ -36,6 +38,15 @@ _BUILTIN = {
         "pov_texts": ["POV: refrenul începe și toată lumea cântă", "POV: piesa asta e pe repeat de o săptămână",
                       "POV: drumul spre casă cu căștile pe urechi", "POV: prietenii tăi știu toate versurile",
                       "POV: ai găsit piesa verii"],
+    },
+    "es": {
+        "captions": ["este estribillo se queda contigo", "sube el volumen",
+                     "compártela con alguien que necesite escucharla", "la canción del día, en bucle",
+                     "guárdala para escucharla otra vez"],
+        "hashtags": ["#musicanueva", "#canciondeldia"],
+        "pov_texts": ["POV: entra el estribillo y todos cantan", "POV: tu canción en bucle toda la semana",
+                      "POV: de vuelta a casa con los auriculares", "POV: tus amigos se saben la letra",
+                      "POV: encontraste la canción del verano"],
     },
     "en": {
         "captions": ["this chorus lives in my head now", "volume up, no questions",
@@ -66,7 +77,8 @@ def _tag(s):
 
 
 def _lang(language):
-    return "ro" if (language or "").lower().startswith("ro") else "en"
+    code = (language or "").strip().lower().replace("_", "-").split("-")[0]
+    return code if re.fullmatch(r"[a-z]{2,3}", code) else "en"
 
 
 def _clean_list(items, limit, max_len):
@@ -103,7 +115,7 @@ def _hashtags(tags, artist, title, vibe, lang):
     for t in tags or []:
         add(t)
     add(vibe)
-    for t in _BUILTIN[lang]["hashtags"] + (["#muzica", "#fyp"] if lang == "ro" else ["#music", "#fyp"]):
+    for t in _BUILTIN.get(lang, _BUILTIN["en"])["hashtags"] + (["#muzica", "#fyp"] if lang == "ro" else ["#music", "#fyp"]):
         if len(out) >= 5:
             break
         add(t)
@@ -144,8 +156,9 @@ def fallback(language, vibe=None, artist="", title=""):
     if pt:
         povs = (pt.get(lang) or {}).get(vibe) or []
 
-    caps = _clean_list(caps, 5, CAPTION_MAX) or list(_BUILTIN[lang]["captions"])
-    povs = _clean_list(povs, 5, POV_MAX) or list(_BUILTIN[lang]["pov_texts"])
+    builtin = _BUILTIN.get(lang, _BUILTIN["en"])
+    caps = _clean_list(caps, 5, CAPTION_MAX) or list(builtin["captions"])
+    povs = _clean_list(povs, 5, POV_MAX) or list(builtin["pov_texts"])
     caps = [_with_artist(c, artist, title) for c in caps]
     return {
         "vibe": vibe,
@@ -159,8 +172,8 @@ def fallback(language, vibe=None, artist="", title=""):
 # ---------- Claude API ----------
 
 def _prompt(lyrics_text, lang, vibe, artist, title):
-    lang_name = "română" if lang == "ro" else "engleză"
-    general = "#muzicaromaneasca" if lang == "ro" else "#newmusic"
+    lang_name = LANGUAGE_NAMES.get(lang, f"limba cu codul ISO {lang}")
+    general = _BUILTIN.get(lang, _BUILTIN["en"])["hashtags"][0]
     lines = [
         "Ești social media manager la o casă de discuri. Scrii texte pentru clipuri verticale "
         "(TikTok, Instagram Reels) care promovează o piesă.",
@@ -185,7 +198,8 @@ def _prompt(lyrics_text, lang, vibe, artist, title):
         '- "captions": 5 descrieri de postare, fiecare de maximum %d de caractere, naturale, '
         "fără clișee; includ artistul și titlul dacă le știi;" % CAPTION_MAX,
         '- "hashtags": 5–8 hashtag-uri: #NumeArtist și #TitluPiesa (fără spații și fără diacritice), '
-        "vibe-ul, plus 2–4 generale potrivite limbii (de exemplu %s);" % general,
+        "vibe-ul, plus 2–4 generale potrivite limbii%s;" %
+        (f" (de exemplu {general})" if lang in _BUILTIN else ""),
         '- "pov_texts": 5 texte POV, fiecare începe cu „POV:” și are maximum %d de caractere, '
         "fără emoji." % POV_MAX,
         "Nu folosi cuvintele „viral” sau „AI”.",
@@ -217,9 +231,14 @@ def _ask_claude(prompt):
     import anthropic
 
     client = anthropic.Anthropic(timeout=TIMEOUT, max_retries=0)
+    deadline = time.monotonic() + TIMEOUT
     last = None
-    for _ in range(2):  # dacă JSON-ul e invalid, se mai încearcă o dată
+    for _ in range(2):  # a doua încercare folosește timpul rămas
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError("bugetul pentru caption-uri a expirat")
         msg = client.messages.create(
+            timeout=remaining,
             model=MODEL,
             max_tokens=1500,
             messages=[{"role": "user", "content": prompt}],
@@ -245,9 +264,10 @@ def make_captions(lyrics_text, language, vibe=None, artist="", title=""):
         povs = _clean_list(data.get("pov_texts"), 5, POV_MAX)
         if len(caps) < 3 or len(povs) < 3:
             raise ValueError("prea puține texte în răspuns")
-        backup = fallback(lang, chosen, artist, title)
-        caps += [c for c in backup["captions"] if c not in caps][: 5 - len(caps)]
-        povs += [p for p in backup["pov_texts"] if p not in povs][: 5 - len(povs)]
+        if lang in _BUILTIN:
+            backup = fallback(lang, chosen, artist, title)
+            caps += [c for c in backup["captions"] if c not in caps][: 5 - len(caps)]
+            povs += [p for p in backup["pov_texts"] if p not in povs][: 5 - len(povs)]
         return {
             "vibe": chosen,
             "captions": caps,
@@ -263,6 +283,8 @@ def make_captions(lyrics_text, language, vibe=None, artist="", title=""):
             result["warning"] = "Caption-uri de rezervă: cheia Claude nu este configurată."
         elif status in (401, 403):
             result["warning"] = "Caption-uri de rezervă: Claude a refuzat accesul."
+        elif isinstance(e, TimeoutError) or type(e).__name__ == "APITimeoutError":
+            result["warning"] = f"Caption-uri de rezervă: Claude a depășit limita de {TIMEOUT} s."
         elif status == 429:
             result["warning"] = "Caption-uri de rezervă: Claude a limitat solicitările."
         else:

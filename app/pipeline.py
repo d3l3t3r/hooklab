@@ -1,4 +1,4 @@
-"""HookLab – pipeline-ul unui job: hooks -> lyrics -> captions -> render.
+"""HookLab – pipeline-ul unui job: hooks -> lyrics -> captions + render.
 
 Importurile modulelor grele (hooks, lyrics, captions, render) se fac doar în
 interiorul funcțiilor, ca `from app import hooks`-ul să nu blocheze pornirea
@@ -542,9 +542,8 @@ def _step_lyrics(job, fake):
     job.update(f, percent=40, text="Versurile sunt gata")
 
 
-def _step_captions(job, fake):
-    job.update(step="captions", percent=40, text="Se scriu caption-urile")
-    d = job.snapshot()
+def _step_captions(job, fake, d):
+    history.record(job.id, "step", "Se scriu caption-urile.", step="captions")
     chosen = d["vibe"] if d["vibe"] in VALID_VIBES else None
     make = _function(job, "captions", "make_captions")
     if make:
@@ -565,12 +564,13 @@ def _step_captions(job, fake):
         x["hashtags"] = list(res.get("hashtags", []))
         x["pov_texts"] = list(res.get("pov_texts", []))
         x["captions_source"] = res.get("source")
-    job.update(f, percent=50, text="Caption-urile sunt gata")
+    job.update(f)
+    history.record(job.id, "step", "Caption-urile sunt gata.", step="captions")
     if res.get("warning"):
         history.record(job.id, "warning", res["warning"])
 
 
-def _step_render(job):
+def _step_render(job, fake):
     d = job.snapshot()
     render = _module(job, "render")
     templates = getattr(render, "TEMPLATES", None) or DEFAULT_TEMPLATES
@@ -578,13 +578,17 @@ def _step_render(job):
     if render_clip is None:
         job.simulate("render")
 
-    clips = _plan_clips(job.id, d["hooks"], templates, d["captions"],
-                        d["pov_texts"], d["vibe"], d.get("source_video"),
-                        d.get("source_mode", "library"))
+    def plan(data):
+        vibe = data["vibe"] if data["vibe"] in VALID_VIBES else "party"
+        return _plan_clips(job.id, data["hooks"], templates, data["captions"],
+                           data["pov_texts"], vibe, data.get("source_video"),
+                           data.get("source_mode", "library"))
+
+    clips = plan(d)
     total = len(clips)
 
     def put(x):
-        x["clips"] = clips
+        x["clips"] = copy.deepcopy(clips)
         x["status"]["clips_total"] = total
         x["status"]["clips_finished"] = 0
     job.update(put, step="render", percent=50,
@@ -607,7 +611,7 @@ def _step_render(job):
             f(job.data)
             n = state["done"]
             st = job.data["status"]
-            st["percent"] = 50 + int(n * 50 / total) if total else 100
+            st["percent"] = min(99, 50 + int(n * 50 / total)) if total else 99
             st["text"] = "Se generează clipul %d din %d" % (min(n + 1, total), total)
             st["clips_finished"] = n
             if state["rendered"]:
@@ -635,26 +639,45 @@ def _step_render(job):
             message = str(e) if isinstance(e, ValueError) else "Clipul nu a putut fi randat. Vezi error.log."
             finish(i, False, message)
 
-    if render_clip is None:
-        render_started = time.monotonic()
-        for i in range(total):
-            finish(i, True, None)
-    else:
-        if any(c.get("source") == "stock" for c in clips):
-            job.update(text="Se caută fundaluri Pexels…")
-            history.record(job.id, "step", "Se caută fundaluri Pexels.", step="stock")
+    render_started = time.monotonic()
+    workers = max(1, int(os.environ.get("HOOKLAB_WORKERS", "2") or 2))
+    with ThreadPoolExecutor(max_workers=1) as text_pool, ThreadPoolExecutor(max_workers=workers) as pool:
+        texts = text_pool.submit(_step_captions, job, fake, d)
+        # Karaoke and beatcut from local sources can render before the post text.
+        early = {i for i, clip in enumerate(clips)
+                 if render_clip and clip["template"] != "pov" and clip["backgrounds"]}
+        futures = [pool.submit(work, i) for i in sorted(early)]
+        texts.result()
+        final = job.snapshot()
+        planned = plan(final)
+        for i, clip in enumerate(planned):
+            if i not in early:
+                clips[i] = clip
+
+        def apply_texts(x):
+            for i, clip in enumerate(planned):
+                target = x["clips"][i]
+                target["caption"] = clip["caption"]
+                if i not in early:
+                    target.update(clip)
+        job.update(apply_texts)
+
+        if render_clip is None:
+            for i in range(total):
+                finish(i, True, None)
+        else:
             cache = {}
-            for clip in clips:
+            for i, clip in enumerate(clips):
+                if clip["source"] != "stock":
+                    continue
                 try:
-                    _attach_stock(d, clip, cache)
+                    _attach_stock(final, clip, cache)
                 except stock.StockUnavailable as error:
                     clip["source_error"] = str(error)
-        render_started = time.monotonic()
-        workers = max(1, int(os.environ.get("HOOKLAB_WORKERS", "2") or 2))
-        with ThreadPoolExecutor(max_workers=workers) as pool:
-            futures = [pool.submit(work, i) for i in range(total)]
-            for fu in as_completed(futures):
-                fu.result()
+                job.update(lambda x: x["clips"][i].update(clip))
+            futures.extend(pool.submit(work, i) for i in range(total) if i not in early)
+            for future in as_completed(futures):
+                future.result()
 
     _finalize_outputs(job)
     ok = sum(1 for c in job.snapshot()["clips"] if c["status"] == "ok")
@@ -753,10 +776,8 @@ def run_job(job_id):
         _step_hooks(job, fake)
         step = "lyrics"
         _step_lyrics(job, fake)
-        step = "captions"
-        _step_captions(job, fake)
         step = "render"
-        _step_render(job)
+        _step_render(job, fake)
     except _TooShort:
         job.update(step="error", text="Piesa e prea scurtă (minimum 30 de secunde).")
     except Exception:
