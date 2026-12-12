@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from time import monotonic
@@ -14,13 +15,22 @@ PEXELS_HOME = "https://www.pexels.com/"
 _SEARCH = "https://api.pexels.com/v1/videos/search"
 _MAX_BYTES = 50 * 1024 * 1024
 _TOPICS = {
-    "ocean waves": {"ocean", "mare", "val", "valuri", "waves", "wave", "sea", "beach", "plaja"},
-    "rain city": {"ploaie", "rain", "rainy", "storm", "furtuna"},
-    "night city lights": {"oras", "city", "lights", "lumini", "neon", "night", "noapte"},
-    "mountain landscape": {"munte", "munti", "mountain", "mountains", "forest", "padure"},
-    "sunset silhouettes": {"sunset", "apus", "sun", "soare", "love", "iubire", "dragoste"},
-    "dance party": {"dance", "dans", "dansez", "party", "petrecere"},
+    "ocean waves": {"ocean", "val", "valuri", "waves", "wave", "sea", "beach", "plaja", "playa", "olas"},
+    "rain": {"ploaie", "ploua", "rain", "rainy", "storm", "furtuna", "lluvia", "llueve"},
+    "city streets": {"oras", "city", "street", "streets", "strada", "strazi", "ciudad", "calle", "calles"},
+    "night lights": {"lights", "lumini", "neon", "night", "noapte", "noche", "luces"},
+    "mountain landscape": {"munte", "munti", "mountain", "mountains", "montana", "montanas"},
+    "forest": {"forest", "padure", "paduri", "bosque"},
+    "sunset silhouettes": {"sunset", "apus", "sun", "soare", "atardecer"},
+    "dance party": {"dance", "dans", "dansez", "party", "petrecere", "baile", "fiesta"},
+    "driving on a road": {"drum", "drumuri", "road", "driving", "masina", "carretera", "coche"},
+    "snow winter": {"zapada", "ninge", "snow", "winter", "nieve", "invierno"},
 }
+_SCENES = (
+    ("rainy city streets", "rain", "city streets"),
+    ("night city lights", "night lights", "city streets"),
+    ("sunset ocean waves", "sunset silhouettes", "ocean waves"),
+)
 _VIBES = {
     "party": "dance party", "summer": "summer beach", "sad": "rain city",
     "night": "night city lights", "love": "sunset silhouettes",
@@ -28,9 +38,28 @@ _VIBES = {
 
 
 def topic_for(words, vibe):
-    """Send only a fixed visual topic to the provider."""
-    best = max(_TOPICS, key=lambda query: len(_TOPICS[query] & words))
-    return best if _TOPICS[best] & words else _VIBES.get(vibe, "cinematic landscape")
+    """Return a visual search and how it was inferred from this hook."""
+    scores = {topic: len(terms & words) for topic, terms in _TOPICS.items()}
+    for query, first, second in _SCENES:
+        if scores[first] and scores[second]:
+            scores[query] = scores[first] + scores[second]
+    best = max(scores, key=lambda query: (scores[query], len(query.split())))
+    if scores[best]:
+        return best, "lyrics"
+    return _VIBES.get(vibe, "cinematic landscape"), "vibe"
+
+
+def rank_videos(videos, query):
+    """Prefer an explicit match in the Pexels page slug; preserve API order for ties."""
+    terms = set(query.split())
+
+    def overlap(video):
+        url = video.get("url")
+        if not isinstance(url, str) or not url.startswith(PEXELS_HOME):
+            return 0
+        return len(terms & set(re.findall(r"[a-z]+", url[len(PEXELS_HOME):].lower())))
+
+    return sorted((video for video in videos if isinstance(video, dict)), key=overlap, reverse=True)
 
 
 class StockUnavailable(ValueError):
@@ -111,8 +140,8 @@ def find_video(query, directory):
     attempted = set()
     download_error = None
     for portrait in (True, False):
-        for video in _search(search, key, query, portrait):
-            if not isinstance(video, dict) or not isinstance(video.get("id"), int):
+        for video in rank_videos(_search(search, key, query, portrait), query):
+            if not isinstance(video.get("id"), int):
                 continue
             files = _video_files(video)
             for item in files[:2]:

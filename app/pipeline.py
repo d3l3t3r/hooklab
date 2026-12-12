@@ -275,6 +275,9 @@ def _credits_text(d, clip, rows):
     material = clip.get("stock_material")
     if material:
         lines.append("- %s | Pexels | %s" % (material["author"] or "Autor Pexels", material["url"]))
+        if material.get("topic"):
+            origin = "versuri" if material.get("matched_by") == "lyrics" else "vibe"
+            lines.append(f"- Căutare vizuală după {origin}: {material['topic']}")
     for bg in clip.get("backgrounds", []) if clip.get("source") == "library" or not clip.get("source") else []:
         parts = bg.replace("\\", "/").split("/")
         name = parts[-1]
@@ -415,7 +418,7 @@ def _attach_stock(data, clip, cache):
     words = _keywords(" ".join(w["word"] for w in hook.get("words", [])))
     if hook.get("lyrics_status") in ("error", "simulated"):
         words = set()
-    topic = stock.topic_for(words, data["vibe"])
+    topic, match = stock.topic_for(words, data["vibe"])
     if topic not in cache:
         try:
             path, material = stock.find_video(topic, job_dir(data["job_id"]) / "stock")
@@ -426,7 +429,7 @@ def _attach_stock(data, clip, cache):
     if error:
         raise stock.StockUnavailable(error)
     clip["backgrounds"] = [path] * (5 if clip["template"] == "beatcut" else 1)
-    clip["stock_material"] = material
+    clip["stock_material"] = {**material, "matched_by": match}
 
 
 # --------------------------------------------------------------------------

@@ -941,6 +941,11 @@ section { margin-top: 56px; }
       credit.href = c.stock_material?.url || "https://www.pexels.com/";
       if (c.stock_material?.author) credit.textContent += " · " + c.stock_material.author;
       node.querySelector(".info").append(source);
+      if (c.stock_material?.topic) {
+        var match = {lyrics:"Versuri", vibe:"Vibe"}[c.stock_material.matched_by] || "Căutare";
+        node.querySelector(".info").append(el('<div class="label">' +
+          esc(match + " · " + c.stock_material.topic) + "</div>"));
+      }
     }
     if (hasVideo && MODE === "live") {
       var choice = el('<label><input type="checkbox"> Păstrează în ZIP</label>');
