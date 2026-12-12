@@ -5,6 +5,7 @@ interiorul funcțiilor, ca `from app import hooks`-ul să nu blocheze pornirea
 serverului și ca modul de probă (HOOKLAB_FAKE=1) să nu importe nimic greu.
 """
 import copy
+import csv
 import importlib
 import json
 import os
@@ -217,14 +218,78 @@ def _all_text(hooks):
 
 
 def _write_texts(job, d):
-    """texte.txt cu toate caption-urile și hashtag-urile; întoarce calea relativă."""
+    """texte.txt: caption-uri, hashtag-uri pe un rând, texte POV, rândul despre TikTok."""
     lines = ["CAPTION-URI"]
     lines += ["%d. %s" % (i + 1, c) for i, c in enumerate(d["captions"])]
     lines += ["", "HASHTAG-URI", " ".join(d["hashtags"]), "", "TEXTE POV"]
     lines += ["%d. %s" % (i + 1, t) for i, t in enumerate(d["pov_texts"])]
+    lines += ["", "Pe TikTok: la postare alege sunetul oficial al piesei, dacă există."]
     path = job_dir(job.id) / "texte.txt"
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
     return _rel(path)
+
+
+def _load_credits():
+    """assets/credits.csv (fisier, vibe, autor, link) -> {(fisier, vibe): rând, fisier: rând}."""
+    rows = {}
+    try:
+        with open(ROOT / "assets" / "credits.csv", "r", encoding="utf-8-sig", newline="") as f:
+            for r in csv.DictReader(f):
+                name = (r.get("fisier") or "").strip()
+                if name:
+                    rows[(name, (r.get("vibe") or "").strip())] = r
+                    rows.setdefault(name, r)
+    except (OSError, csv.Error):
+        pass
+    return rows
+
+
+def _credits_text(d, clip, rows):
+    lines = []
+    song = " – ".join(x for x in (d.get("artist"), d.get("title")) if x)
+    lines.append("Piesa: %s" % (song or "-"))
+    lines.append("")
+    lines.append("Fundaluri video:")
+    for bg in clip.get("backgrounds", []):
+        parts = bg.replace("\\", "/").split("/")
+        name = parts[-1]
+        vibe = parts[-2] if len(parts) > 1 else ""
+        r = rows.get((name, vibe)) or rows.get(name)
+        if r:
+            lines.append("- %s | autor: %s | %s" % (
+                name, (r.get("autor") or "").strip(), (r.get("link") or "").strip()))
+        else:
+            lines.append("- %s" % name)
+    if d.get("captions_source") == "api":
+        lines += ["", "Text propus de AI (Claude)"]
+    return "\n".join(lines) + "\n"
+
+
+def _finalize_outputs(job):
+    """După render: texte.txt și clip_XX_credits.txt pentru clipurile ok."""
+    d = job.snapshot()
+    rows = _load_credits()
+    credits = {}
+    texts = None
+    try:
+        texts = _write_texts(job, d)
+    except OSError:
+        _log(job.id, "texte.txt nu s-a putut scrie\n" + traceback.format_exc())
+    for c in d["clips"]:
+        if c["status"] != "ok":
+            continue
+        try:
+            path = job_dir(job.id) / (c["id"] + "_credits.txt")
+            path.write_text(_credits_text(d, c, rows), encoding="utf-8")
+            credits[c["id"]] = _rel(path)
+        except OSError:
+            _log(job.id, "[%s] creditele nu s-au putut scrie\n%s" % (c["id"], traceback.format_exc()))
+
+    def f(x):
+        x["texts_file"] = texts
+        for c in x["clips"]:
+            c["credits"] = credits.get(c["id"])
+    job.update(f)
 
 
 def _pool(vibe):
@@ -390,10 +455,6 @@ def _step_captions(job, fake):
         x["hashtags"] = list(res.get("hashtags", []))
         x["pov_texts"] = list(res.get("pov_texts", []))
         x["captions_source"] = res.get("source")
-        try:
-            x["texts_file"] = _write_texts(job, x)
-        except OSError:
-            pass
     job.update(f, percent=50, text="Caption-urile sunt gata")
 
 
@@ -423,6 +484,7 @@ def _step_render(job):
             c["error"] = error
             if render_clip is None:        # mod mixt: ok, dar fără fișier
                 c["file"] = None
+            if not ok:
                 c["credits"] = None
             state["done"] += 1
         # procentul și textul se calculează după ce clipul e numărat
@@ -458,6 +520,7 @@ def _step_render(job):
             for fu in as_completed(futures):
                 fu.result()
 
+    _finalize_outputs(job)
     ok = sum(1 for c in job.snapshot()["clips"] if c["status"] == "ok")
     job.update(step="done", percent=100, text="Gata: %d clipuri generate" % ok)
 
@@ -502,7 +565,6 @@ def _run_fake(job):
         x["hashtags"] = list(fake["hashtags"])
         x["pov_texts"] = list(fake["pov_texts"])
         x["captions_source"] = fake["captions_source"]
-        x["texts_file"] = _write_texts(job, x)
     job.update(f, percent=50, text="Caption-urile sunt gata")
 
     clips = copy.deepcopy(fake["clips"])
@@ -524,6 +586,7 @@ def _run_fake(job):
         job.update(f, percent=50 + int((i + 1) * 50 / total),
                    text="Se generează clipul %d din %d" % (min(i + 2, total), total))
         time.sleep(0.2)
+    _finalize_outputs(job)
     job.update(step="done", percent=100, text="Gata: %d clipuri generate" % total)
 
 
