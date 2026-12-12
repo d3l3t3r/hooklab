@@ -1,0 +1,559 @@
+"""HookLab – pipeline-ul unui job: hooks -> lyrics -> captions -> render.
+
+Importurile modulelor grele (hooks, lyrics, captions, render) se fac doar în
+interiorul funcțiilor, ca `from app import hooks`-ul să nu blocheze pornirea
+serverului și ca modul de probă (HOOKLAB_FAKE=1) să nu importe nimic greu.
+"""
+import copy
+import importlib
+import json
+import os
+import random
+import threading
+import time
+import traceback
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+OUTPUTS = ROOT / "outputs"
+FAKE_JOB = ROOT / "fake_job.json"
+
+# Un singur lock pentru orice modificare + scriere a lui job.json
+# (clipurile se randează în paralel).
+_JOB_LOCK = threading.Lock()
+_LOG_LOCK = threading.Lock()
+
+MIN_DURATION = 30
+DEFAULT_TEMPLATES = ("karaoke", "pov", "beatcut")
+RELATED_VIBES = {
+    "party": ["summer"],
+    "summer": ["party"],
+    "sad": ["night"],
+    "love": ["night"],
+    "night": ["sad", "love"],
+}
+VALID_VIBES = ("party", "summer", "sad", "night", "love")
+
+STEP_ERRORS = {
+    "hooks": "Nu am putut analiza piesa.",
+    "lyrics": "Nu am putut transcrie versurile.",
+    "captions": "Nu am putut scrie textele.",
+    "render": "Eroare la generarea clipurilor.",
+}
+
+
+# --------------------------------------------------------------------------
+# job.json: scriere atomică și citire cu reîncercări (Windows)
+# --------------------------------------------------------------------------
+
+def job_dir(job_id):
+    return OUTPUTS / job_id
+
+
+def job_file(job_id):
+    return job_dir(job_id) / "job.json"
+
+
+def _write_atomic(path, data):
+    """job.json.tmp, apoi os.replace. Se apelează doar cu _JOB_LOCK luat."""
+    tmp = path.with_name(path.name + ".tmp")
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False, indent=1)
+    for attempt in range(10):
+        try:
+            os.replace(tmp, path)
+            return
+        except PermissionError:
+            if attempt == 9:
+                raise
+            time.sleep(0.05)
+
+
+def write_job(job_id, data):
+    with _JOB_LOCK:
+        _write_atomic(job_file(job_id), data)
+
+
+def read_job(job_id):
+    """Citește job.json; FileNotFoundError dacă jobul nu există."""
+    path = job_file(job_id)
+    last = None
+    for _ in range(10):
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                return json.load(f)
+        except (PermissionError, json.JSONDecodeError) as e:
+            last = e
+            time.sleep(0.05)
+    raise last
+
+
+def new_job(job_id, song, lyrics_txt, artist, title, language, vibe, font="montserrat"):
+    """job.json inițial (formatul din fake_job.json)."""
+    return {
+        "job_id": job_id,
+        "song": song,
+        "lyrics_txt": lyrics_txt,
+        "artist": artist,
+        "title": title,
+        "language": language,
+        "detected_language": None,
+        "vibe": vibe,
+        "font": font,
+        "duration": None,
+        "status": {
+            "step": "queued",
+            "percent": 0,
+            "text": "Piesa a fost primită",
+            "simulated": [],
+        },
+        "beats": [],
+        "downbeats": [],
+        "hooks": [],
+        "captions": [],
+        "hashtags": [],
+        "pov_texts": [],
+        "captions_source": None,
+        "clips": [],
+        "texts_file": None,
+    }
+
+
+def fail(job_id, text):
+    """Pune jobul pe 'error' (folosit și de server la o excepție neprinsă)."""
+    try:
+        data = read_job(job_id)
+    except Exception:
+        return
+    data["status"]["step"] = "error"
+    data["status"]["text"] = text
+    write_job(job_id, data)
+
+
+def _log(job_id, message):
+    try:
+        with _LOG_LOCK:
+            with open(job_dir(job_id) / "error.log", "a", encoding="utf-8") as f:
+                f.write(message.rstrip() + "\n\n")
+    except OSError:
+        pass
+
+
+# --------------------------------------------------------------------------
+# Starea unui job în memorie; orice modificare trece prin lock
+# --------------------------------------------------------------------------
+
+class _Job:
+    def __init__(self, job_id):
+        self.id = job_id
+        self.data = read_job(job_id)
+        self.data["status"].setdefault("simulated", [])
+
+    def update(self, fn=None, step=None, percent=None, text=None):
+        with _JOB_LOCK:
+            st = self.data["status"]
+            if step is not None:
+                st["step"] = step
+            if percent is not None:
+                st["percent"] = percent
+            if text is not None:
+                st["text"] = text
+            if fn is not None:
+                fn(self.data)
+            _write_atomic(job_file(self.id), self.data)
+
+    def simulate(self, name):
+        def f(d):
+            if name not in d["status"]["simulated"]:
+                d["status"]["simulated"].append(name)
+        self.update(f)
+
+    def snapshot(self):
+        with _JOB_LOCK:
+            return copy.deepcopy(self.data)
+
+
+def _module(job, name):
+    """Modulul app.<name> sau None dacă lipsește (mod mixt)."""
+    try:
+        return importlib.import_module("app." + name)
+    except ImportError as e:
+        _log(job.id, "[mod mixt] app.%s nu poate fi importat: %r" % (name, e))
+        return None
+
+
+def _function(job, name, func):
+    """Funcția cerută din modul sau None (fișier lipsă/gol, ImportError, AttributeError)."""
+    mod = _module(job, name)
+    if mod is None:
+        return None
+    try:
+        return getattr(mod, func)
+    except AttributeError:
+        _log(job.id, "[mod mixt] app.%s nu are funcția %s." % (name, func))
+        return None
+
+
+def _load_fake():
+    with open(FAKE_JOB, "r", encoding="utf-8") as f:
+        return json.load(f)
+
+
+# --------------------------------------------------------------------------
+# Funcții ajutătoare
+# --------------------------------------------------------------------------
+
+def _rel(path):
+    return Path(path).relative_to(ROOT).as_posix()
+
+
+def _words_in(words, start, end):
+    return [w for w in words if start <= w["start"] < end]
+
+
+def _all_text(hooks):
+    return " ".join(w["word"] for h in hooks for w in h.get("words", []))
+
+
+def _write_texts(job, d):
+    """texte.txt cu toate caption-urile și hashtag-urile; întoarce calea relativă."""
+    lines = ["CAPTION-URI"]
+    lines += ["%d. %s" % (i + 1, c) for i, c in enumerate(d["captions"])]
+    lines += ["", "HASHTAG-URI", " ".join(d["hashtags"]), "", "TEXTE POV"]
+    lines += ["%d. %s" % (i + 1, t) for i, t in enumerate(d["pov_texts"])]
+    path = job_dir(job.id) / "texte.txt"
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return _rel(path)
+
+
+def _pool(vibe):
+    """Fundalurile vibe-ului ales + ale celui înrudit, amestecate."""
+    base = ROOT / "assets" / "backgrounds"
+    files = []
+    for v in [vibe] + RELATED_VIBES.get(vibe, []):
+        folder = base / v
+        if folder.is_dir():
+            files += sorted(folder.glob("*.mp4"))
+    if not files and base.is_dir():
+        files = sorted(base.rglob("*.mp4"))
+    files = [_rel(f) for f in files]
+    random.shuffle(files)
+    return files
+
+
+def _plan_clips(job_id, hooks, templates, captions, pov_texts, vibe):
+    pool = _pool(vibe)
+    clips = []
+    pos = 0       # fiecare clip simplu primește alt fundal
+    pov_n = 0
+    for hook in hooks:
+        for tpl in DEFAULT_TEMPLATES:
+            if tpl == "karaoke" and not hook.get("has_vocals"):
+                tpl = "pov"
+            if tpl not in templates:
+                continue
+            n = len(clips)
+            cid = "clip_%02d" % (n + 1)
+            if tpl == "beatcut":
+                if len(pool) >= 5:
+                    bgs = random.sample(pool, 5)
+                else:
+                    bgs = [pool[i % len(pool)] for i in range(5)] if pool else []
+            else:
+                bgs = [pool[pos % len(pool)]] if pool else []
+                pos += 1
+            pov_text = None
+            if tpl == "pov":
+                pov_text = pov_texts[pov_n % len(pov_texts)] if pov_texts else ""
+                pov_n += 1
+            clips.append({
+                "id": cid,
+                "hook_index": hook["index"],
+                "template": tpl,
+                "file": "outputs/%s/%s.mp4" % (job_id, cid),
+                "credits": "outputs/%s/%s_credits.txt" % (job_id, cid),
+                "caption": captions[n % len(captions)] if captions else "",
+                "pov_text": pov_text,
+                "score": hook.get("score"),
+                "status": "pending",
+                "error": None,
+                "backgrounds": bgs,
+            })
+    return clips
+
+
+# --------------------------------------------------------------------------
+# Pașii
+# --------------------------------------------------------------------------
+
+class _TooShort(Exception):
+    pass
+
+
+def _step_hooks(job, fake):
+    job.update(step="hooks", percent=0, text="Se caută momentele din piesă")
+    d = job.snapshot()
+    find_hooks = _function(job, "hooks", "find_hooks")
+    if find_hooks:
+        res = find_hooks(d["song"])
+        hooks = res["hooks"]
+        for h in hooks:
+            h.setdefault("words", [])
+        beats, downbeats = res.get("beats", []), res.get("downbeats", [])
+        duration = res.get("duration")
+    else:
+        job.simulate("hooks")
+        hooks = copy.deepcopy(fake["hooks"])
+        beats, downbeats, duration = fake["beats"], fake["downbeats"], fake["duration"]
+
+    def f(x):
+        x["hooks"], x["beats"], x["downbeats"], x["duration"] = hooks, beats, downbeats, duration
+    job.update(f, percent=15, text="Momentele sunt gata")
+    if duration is not None and duration < MIN_DURATION:
+        raise _TooShort()
+
+
+def _step_lyrics(job, fake):
+    job.update(step="lyrics", percent=15, text="Se transcriu versurile hook-urilor")
+    d = job.snapshot()
+    hooks = d["hooks"]
+    out_dir = "outputs/%s" % job.id
+    lyrics_txt = (out_dir + "/lyrics.txt") if d.get("lyrics_txt") else None
+    requested = d["language"]
+
+    get_words = _function(job, "lyrics", "get_words")
+    if get_words:
+        res = get_words(d["song"], out_dir, hooks, requested, lyrics_txt)
+        language = res.get("language")
+        words_by_hook = res["words_by_hook"]
+    else:
+        job.simulate("lyrics")
+        language = None
+        # cuvintele din fake_job.json, mutate la startul fiecărui hook real
+        # (la hook-uri simulate mutarea e 0)
+        words_by_hook = []
+        for i, h in enumerate(hooks):
+            if i < len(fake["hooks"]):
+                fh = fake["hooks"][i]
+                shift = h["start"] - fh["start"]
+                words_by_hook.append([
+                    {"word": w["word"],
+                     "start": round(w["start"] + shift, 3),
+                     "end": round(w["end"] + shift, 3)}
+                    for w in fh["words"]])
+            else:
+                words_by_hook.append([])
+    if not language:
+        language = requested if requested in ("ro", "en") else "ro"
+
+    job.update(lambda x: x.__setitem__("detected_language", language), percent=30)
+
+    refine = _function(job, "hooks", "refine_hooks")
+    if refine:
+        new_hooks = refine(hooks, words_by_hook, d["downbeats"])
+        for h in new_hooks:
+            h.setdefault("words", [])
+            h.setdefault("has_vocals", len(h["words"]) >= 4)
+    else:
+        new_hooks = copy.deepcopy(hooks)
+        for i, h in enumerate(new_hooks):
+            ws = words_by_hook[i] if i < len(words_by_hook) else []
+            h["words"] = _words_in(ws, h["start"], h["end"])
+            h["has_vocals"] = len(h["words"]) >= 4
+
+    def f(x):
+        x["hooks"] = new_hooks
+    job.update(f, percent=40, text="Versurile sunt gata")
+
+
+def _step_captions(job, fake):
+    job.update(step="captions", percent=40, text="Se scriu caption-urile")
+    d = job.snapshot()
+    chosen = d["vibe"] if d["vibe"] in VALID_VIBES else None
+    make = _function(job, "captions", "make_captions")
+    if make:
+        res = make(_all_text(d["hooks"]), d["detected_language"], chosen,
+                   d["artist"], d["title"])
+    else:
+        job.simulate("captions")
+        res = {"vibe": fake["vibe"], "captions": fake["captions"],
+               "hashtags": fake["hashtags"], "pov_texts": fake["pov_texts"],
+               "source": fake["captions_source"]}
+    vibe = chosen or res.get("vibe")
+    if vibe not in VALID_VIBES:
+        vibe = "party"
+
+    def f(x):
+        x["vibe"] = vibe
+        x["captions"] = list(res.get("captions", []))
+        x["hashtags"] = list(res.get("hashtags", []))
+        x["pov_texts"] = list(res.get("pov_texts", []))
+        x["captions_source"] = res.get("source")
+        try:
+            x["texts_file"] = _write_texts(job, x)
+        except OSError:
+            pass
+    job.update(f, percent=50, text="Caption-urile sunt gata")
+
+
+def _step_render(job):
+    d = job.snapshot()
+    render = _module(job, "render")
+    templates = getattr(render, "TEMPLATES", None) or DEFAULT_TEMPLATES
+    render_clip = getattr(render, "render_clip", None) if render else None
+    if render_clip is None:
+        job.simulate("render")
+
+    clips = _plan_clips(job.id, d["hooks"], templates, d["captions"],
+                        d["pov_texts"], d["vibe"])
+    total = len(clips)
+
+    def put(x):
+        x["clips"] = clips
+    job.update(put, step="render", percent=50,
+               text="Se generează clipul 1 din %d" % total)
+
+    state = {"done": 0}
+
+    def finish(i, ok, error):
+        def f(x):
+            c = x["clips"][i]
+            c["status"] = "ok" if ok else "error"
+            c["error"] = error
+            if render_clip is None:        # mod mixt: ok, dar fără fișier
+                c["file"] = None
+                c["credits"] = None
+            state["done"] += 1
+        # procentul și textul se calculează după ce clipul e numărat
+        with _JOB_LOCK:
+            f(job.data)
+            n = state["done"]
+            st = job.data["status"]
+            st["percent"] = 50 + int(n * 50 / total) if total else 100
+            st["text"] = "Se generează clipul %d din %d" % (min(n + 1, total), total)
+            _write_atomic(job_file(job.id), job.data)
+
+    def work(i):
+        c = clips[i]
+        try:
+            snap = job.snapshot()
+            text = c["pov_text"] if c["template"] == "pov" else None
+            render_clip(snap, c["hook_index"], c["template"], c["file"],
+                        c["backgrounds"], text)
+            if not (ROOT / c["file"]).exists():
+                raise RuntimeError("Clipul nu a fost creat.")
+            finish(i, True, None)
+        except Exception as e:
+            _log(job.id, "[%s] %s\n%s" % (c["id"], e, traceback.format_exc()))
+            finish(i, False, str(e) or e.__class__.__name__)
+
+    if render_clip is None:
+        for i in range(total):
+            finish(i, True, None)
+    else:
+        workers = max(1, int(os.environ.get("HOOKLAB_WORKERS", "2") or 2))
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            futures = [pool.submit(work, i) for i in range(total)]
+            for fu in as_completed(futures):
+                fu.result()
+
+    ok = sum(1 for c in job.snapshot()["clips"] if c["status"] == "ok")
+    job.update(step="done", percent=100, text="Gata: %d clipuri generate" % ok)
+
+
+# --------------------------------------------------------------------------
+# Modul de probă (HOOKLAB_FAKE=1)
+# --------------------------------------------------------------------------
+
+def _run_fake(job):
+    fake = _load_fake()
+    pause = 1.0
+
+    job.update(step="hooks", percent=0, text="Se caută momentele din piesă")
+    time.sleep(pause)
+
+    def f(x):
+        x["duration"] = fake["duration"]
+        x["beats"] = fake["beats"]
+        x["downbeats"] = fake["downbeats"]
+        hooks = copy.deepcopy(fake["hooks"])
+        for h in hooks:
+            h["words"] = []
+            h.pop("has_vocals", None)
+        x["hooks"] = hooks
+    job.update(f, percent=15, text="Momentele sunt gata")
+
+    job.update(step="lyrics", percent=15, text="Se transcriu versurile hook-urilor")
+    time.sleep(pause)
+
+    def f(x):
+        x["detected_language"] = fake["detected_language"]
+        x["hooks"] = copy.deepcopy(fake["hooks"])
+    job.update(f, percent=40, text="Versurile sunt gata")
+
+    job.update(step="captions", percent=40, text="Se scriu caption-urile")
+    time.sleep(pause)
+
+    def f(x):
+        if x["vibe"] not in VALID_VIBES:
+            x["vibe"] = fake["vibe"]
+        x["captions"] = list(fake["captions"])
+        x["hashtags"] = list(fake["hashtags"])
+        x["pov_texts"] = list(fake["pov_texts"])
+        x["captions_source"] = fake["captions_source"]
+        x["texts_file"] = _write_texts(job, x)
+    job.update(f, percent=50, text="Caption-urile sunt gata")
+
+    clips = copy.deepcopy(fake["clips"])
+    total = len(clips)
+    for c in clips:
+        c["status"] = "pending"
+        c["error"] = None
+        c["file"] = None          # fără fișier: pagina arată dreptunghiul gri
+        c["credits"] = None
+
+    def f(x):
+        x["clips"] = clips
+    job.update(f, step="render", percent=50,
+               text="Se generează clipul 1 din %d" % total)
+    time.sleep(pause)
+    for i in range(total):
+        def f(x, i=i):
+            x["clips"][i]["status"] = "ok"
+        job.update(f, percent=50 + int((i + 1) * 50 / total),
+                   text="Se generează clipul %d din %d" % (min(i + 2, total), total))
+        time.sleep(0.2)
+    job.update(step="done", percent=100, text="Gata: %d clipuri generate" % total)
+
+
+# --------------------------------------------------------------------------
+# Punctul de intrare
+# --------------------------------------------------------------------------
+
+def run_job(job_id):
+    job = _Job(job_id)
+    step = "hooks"
+    try:
+        if os.environ.get("HOOKLAB_FAKE") == "1":
+            step = "hooks"
+            _run_fake(job)
+            return
+        fake = None
+        try:
+            fake = _load_fake()
+        except (OSError, ValueError):
+            pass
+        step = "hooks"
+        _step_hooks(job, fake)
+        step = "lyrics"
+        _step_lyrics(job, fake)
+        step = "captions"
+        _step_captions(job, fake)
+        step = "render"
+        _step_render(job)
+    except _TooShort:
+        job.update(step="error", text="Piesa e prea scurtă (minimum 30 de secunde).")
+    except Exception:
+        _log(job_id, "[%s] eroare neprinsă\n%s" % (step, traceback.format_exc()))
+        job.update(step="error", text=STEP_ERRORS.get(step, "A apărut o eroare. Vezi error.log."))

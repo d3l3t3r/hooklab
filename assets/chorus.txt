@@ -1,0 +1,8 @@
+# Secunda refrenului, notată după ureche (o piesă pe rând): nume_fisier minut:secundă
+# Exemplu: test1 0:48
+test1 0:00
+test2 0:00
+test3 0:00
+test4 0:00
+test5 0:00
+hackstage 0:00

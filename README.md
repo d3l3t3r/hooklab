@@ -1,0 +1,339 @@
+# HookLab – echipa neXtPlease!
+
+HookLab descoperă momentele dintr-o piesă care merită promovate, explică de ce le-a ales și le transformă în clipuri verticale gata de postat pe TikTok și Instagram.
+
+Acest fișier e **contractul tehnic**. Claude Code îl citește la începutul fiecărui prompt. Dacă ceva din cod nu se potrivește cu README-ul, README-ul are dreptate.
+
+> Codul din `app/` și `web/` se scrie **doar la hackathon** (12 decembrie, 10:00–22:00). Până atunci **fișierele de cod nu există**: le creează prompturile din HQ, pe 12 decembrie.
+>
+> **Regula fișierelor:** fiecare prompt creează sau modifică **doar** fișierele proprietarului lui (secțiunea 2). Nimeni nu creează fișiere în plus (`utils.py`, teste, `requirements.txt`, alt `README`). Singura excepție: promptul lui Eduard creează `app/__init__.py`, gol.
+
+---
+
+## 1. Input și output
+
+**Input (formularul din pagină, `POST /jobs`):**
+
+| Câmp | Obligatoriu | Valori |
+| --- | --- | --- |
+| `mp3` | da | fișier `.mp3`, maximum 50 MB, minimum 30 de secunde |
+| `lyrics_txt` | nu | fișier `.txt` cu versurile corecte |
+| `artist` | nu | text, de exemplu „Nume Artist” |
+| `title` | nu | text, de exemplu „Titlul piesei” |
+| `language` | nu | `ro`, `en` sau `auto` (implicit `auto`) |
+| `vibe` | nu | `auto`, `party`, `summer`, `sad`, `night`, `love` (implicit `auto`) |
+| `font` | nu | `montserrat` sau `anton` (implicit `montserrat`). **Ultima prioritate:** se adaugă doar dacă la 16:30 restul merge |
+
+**Output (în `outputs/<job_id>/`):**
+- 9 clipuri MP4: 3 hook-uri × 3 stiluri (`karaoke`, `pov`, `beatcut`), 1080×1920, 30 fps, 8–20 secunde;
+- lângă fiecare clip, `clip_XX_credits.txt` cu sursa fundalului;
+- `texte.txt` cu toate caption-urile și hashtag-urile;
+- `job.json` cu tot ce s-a calculat (formatul din `fake_job.json`);
+- la cerere, un ZIP cu clipurile, creditele și `texte.txt`.
+
+---
+
+## 2. Modulele și proprietarii
+
+Fiecare om modifică **doar fișierele lui**. Așa nu apar conflicte în Git.
+
+| Fișier | Funcția principală | Proprietar | Laptop |
+| --- | --- | --- | --- |
+| `app/hooks.py` | `find_hooks(mp3_path)` și `refine_hooks(hooks, words_by_hook, downbeats)` | Nicola | Varu-dezosatu |
+| `app/render.py` | `render_clip(job, hook_index, template, out_path, backgrounds, text=None)` | Nicola | Varu-dezosatu |
+| `app/beatcut.py` | `render_beatcut(job, hook_index, out_path, backgrounds, text)` | Claudiu | Gaming |
+| `app/lyrics.py` | `get_words(mp3_path, out_dir, hooks, language="auto", lyrics_txt=None)` | Claudiu | Gaming |
+| `app/captions.py` | `make_captions(lyrics_text, language, vibe=None, artist="", title="")` | Sorin | Corporate |
+| `app/server.py` | aplicația FastAPI | Eduard | Mac Intel |
+| `app/pipeline.py` | `run_job(job_id)` | Eduard | Mac Intel |
+| `web/index.html` | pagina | Sorin | Corporate |
+| `docs/documentatie_tehnica.html` + `.pdf`, `docs/ghid_utilizator.html` + `.pdf` | documentația (secțiunea 14) | Sorin | Corporate |
+| `assets/*.md`, `assets/*.json`, `assets/*.txt`, `assets/*.csv`, `docs/descriere_juriu.md` | stilul, textele de rezervă, refrenele, creditele, descrierea pentru juriu | Andrei | M1 |
+| `assets/brand/`, `docs/design_pagina_*.png` | logo-ul și machetele paginii (vin gata în kit, nu se modifică) | – | – |
+
+---
+
+## 3. Ordinea pașilor și progresul
+
+| Pas | `status.step` | Modul | `status.percent` | Ce vede utilizatorul |
+| --- | --- | --- | --- | --- |
+| În așteptare | `queued` | – | 0 | „Piesa a fost primită” |
+| Hook-uri | `hooks` | `hooks.find_hooks` | 0–15 | **cardurile celor 3 hook-uri, cu ▶, imediat după pas** |
+| Versuri | `lyrics` | `lyrics.get_words`, apoi `hooks.refine_hooks` | 15–40 | „Se transcriu versurile hook-urilor” |
+| Texte | `captions` | `captions.make_captions` | 40–50 | „Se scriu caption-urile” |
+| Clipuri | `render` | `render.render_clip` | 50–100 | clipurile apar pe rând, sub hook-ul lor |
+| Gata | `done` | – | 100 | totul, plus „Descarcă tot (ZIP)” |
+| Eroare | `error` | – | – | `status.text`, un mesaj scurt în română |
+
+- `status.text` descrie pasul în română, de exemplu „Se generează clipul 4 din 9”.
+- **Dacă vibe-ul e ales în formular**, clipurile karaoke pornesc imediat după versuri, în paralel cu pasul de texte (nu au nevoie de caption-uri). **Dacă vibe-ul e `auto`**, toate clipurile pornesc după texte, pentru că fundalurile depind de vibe-ul ales de `captions.py`. Clipurile `pov` și `beatcut` pornesc mereu după texte.
+- Dacă și textele vin din rezervă și vibe-ul e `auto`, vibe-ul e `party`.
+- `status.simulated` listează pașii simulați în modul mixt (vezi secțiunea 9).
+
+---
+
+## 4. Hook-urile
+
+### 4.1 Ritmul și măsurile
+- Piesa se încarcă mono, `sr=22050`. Beat-urile vin din `librosa.beat.beat_track` (în secunde).
+- **Începutul măsurii:** din cele 4 poziții posibile (beat-urile 0, 1, 2, 3, apoi din 4 în 4), se alege poziția cu cea mai mare sumă a `onset_strength` pe beat-urile ei. Acelea sunt `downbeats`.
+- `job.json` păstrează `beats` și `downbeats` pentru toată piesa.
+
+### 4.2 Durata clipului
+- Fiecare hook începe pe un `downbeat` și durează un număr întreg de măsuri.
+- Se încearcă 8 măsuri, apoi 4. Se alege varianta cu durata **între 8 și 20 de secunde**, cât mai aproape de 15. Dacă niciuna nu încape, se ia numărul de măsuri cel mai apropiat de 15 secunde, limitat la 8–20.
+- Candidații sunt fragmente care încep pe fiecare `downbeat` și **se termină înainte de sfârșitul piesei**.
+- **Piese fără ritm clar** (sub 16 beat-uri găsite): candidații sunt fragmente de 15 s la fiecare 2 s, cu `bars = 0`. Aplicația nu se oprește la nicio piesă.
+
+### 4.3 Hook Score (0–10)
+Pentru fiecare fragment candidat:
+- `repetition`: cât de mult seamănă fragmentul cu alt fragment din piesă care nu se suprapune cu el. Chroma se face medie pe fiecare beat (`librosa.util.sync`). **Fiecare vector chroma se centrează** (se scade media celor 12 valori) și se împarte la norma lui: chroma e mereu pozitivă, deci fără centrare similaritatea iese mare între aproape orice două fragmente și nu mai deosebește refrenul de rest. Două fragmente se compară beat cu beat (similaritate cosinus medie, între −1 și 1). Valoarea brută a fragmentului = cea mai mare similaritate cu un alt fragment care nu se suprapune;
+- `energy`: energia RMS medie a fragmentului;
+- `contrast`: raportul dintre RMS-ul primelor 2 secunde și RMS-ul celor 2 secunde de dinainte.
+
+**Toate trei devin note de la 0 la 10** ca percentilă față de ceilalți candidați (cel mai mic = 0, cel mai mare = 10), așa că se pot aduna.
+
+`score = 0,5 × repetition + 0,3 × energy + 0,2 × contrast`, apoi **−3** dacă fragmentul începe în primele 10 secunde sau se termină în ultimele 10 secunde, rotunjit la o zecimală și limitat la 0–10.
+
+### 4.4 Cele 3 tipuri de momente (trei părți diferite din piesă)
+| Index | `type` | `label` pe pagină | Cum se alege | `suggested` |
+| --- | --- | --- | --- | --- |
+| 0 | `refren` | Refren | scorul cel mai mare | `karaoke` |
+| 1 | `crestere` | Creștere | `contrast` cel mai mare, dintre fragmentele care nu seamănă cu hook-ul 0. **Se mută cu o măsură mai devreme** (startul și sfârșitul; durata rămâne), ca momentul tare să vină după ~2 secunde | `beatcut` |
+| 2 | `distinct` | Moment distinct | `energy` cea mai mare, dintre fragmentele care nu seamănă cu hook-urile 0 și 1 | `pov` |
+
+- „Nu seamănă” înseamnă similaritate chroma (centrată, brută) sub 0,8 și nicio suprapunere în timp. Pragul 0,8 se verifică la testul pe 5 piese și se poate ajusta în `hooks.py` (constanta `SIM_PRAG`).
+- Dacă nu există un fragment care să respecte regula, se ia cel mai diferit dintre cele rămase. Scorul lui mic spune sincer că e un moment mai slab.
+- `reason` e o propoziție scurtă în română, construită din cifre, de exemplu „se repetă de 4 ori, energie peste 80% din piesă”.
+- Pe pagină scrie **„Hook Score”** și **„secțiune repetată”**, niciodată „viral” sau „scor viral”.
+
+### 4.5 Ajustarea după versuri (`refine_hooks`)
+După ce `lyrics.py` dă cuvintele fiecărui hook:
+- dacă startul taie un cuvânt (startul cade între `start` și `end` al unui cuvânt), hook-ul se mută la `downbeat`-ul anterior, cu aceeași durată;
+- `has_vocals = true` dacă în hook sunt cel puțin 4 cuvinte;
+- `hooks[i].words` primește doar cuvintele din intervalul final, cu timpi **absoluți** (secunde de la începutul piesei).
+
+`assets/chorus.txt` are secunda refrenului notată de om pentru piesele de test. `hooks.py` o folosește doar în testul din linia de comandă.
+
+---
+
+## 5. Versurile (`lyrics.py`)
+
+- Whisper transcrie **doar hook-urile**, fiecare cu **4 secunde în plus înainte** (cât să acopere și mutarea cu o măsură din `refine_hooks`) și 2 secunde după. Audio-ul se încarcă o singură dată cu `faster_whisper.decode_audio(mp3_path, sampling_rate=16000)` și se taie din array.
+- `language`: `ro` sau `en` se dau direct lui Whisper. La `auto`, limba se detectează pe primul hook și apoi se fixează pentru celelalte.
+- Modelul: `large-v3` pe `cuda` cu `int8_float16` (Gaming are 4 GB de memorie video), altfel `medium` pe `cpu` cu `int8`. Pe Windows se importă `torch` înainte de `faster_whisper`.
+- `word_timestamps=True`, `vad_filter=True`. Se păstrează doar cuvintele cu `probability ≥ 0,3` (pe bucățile instrumentale, Whisper poate inventa text).
+- **Demucs e oprit implicit și nu e în `requirements.txt`** (instalarea lui poate schimba versiunea de torch). Pornește doar cu `HOOKLAB_DEMUCS=1`, după `pip install demucs` (prin `sys.executable -m demucs --two-stems=vocals`).
+- **Versurile corecte:** dacă există `lyrics_txt`, pentru fiecare hook se caută în fișier bucata care se potrivește cel mai bine cu ce a auzit Whisper (`difflib.SequenceMatcher` pe cuvinte normalizate: litere mici, fără diacritice, fără punctuație). Unde potrivirea e cuvânt-la-cuvânt, se afișează cuvântul din fișier, cu timpii de la Whisper.
+- Modelul se încarcă o singură dată (variabilă globală). Funcția `load_model()` e separată, ca serverul să o poată apela la pornire.
+- Fiecare `word` e curățat de spații la capete (Whisper le dă cu spațiu în față).
+- Rezultatul: `{"language": "ro", "words_by_hook": [[{"word","start","end"}, ...], [...], [...]]}`, salvat și în `out_dir/words.json` (cache).
+
+---
+
+## 6. Textele (`captions.py`)
+
+- Modelul `claude-sonnet-5-5`, cheia din `.env` (`ANTHROPIC_API_KEY`), timeout 20 de secunde.
+- **Totul în limba piesei** (`detected_language`). Dacă nu există versuri (piesă fără voce), textele se fac pe baza artistului, titlului și vibe-ului.
+- Răspunsul cerut e doar JSON: `vibe` (doar dacă nu a fost dat), 5 caption-uri (maximum 100 de caractere, cu artistul și titlul dacă există), 5–8 hashtag-uri, 5 texte POV (maximum 60 de caractere).
+- Hashtag-uri: `#NumeArtist` și `#TitluPiesa` (fără spații și fără diacritice), plus vibe-ul, plus 2–4 generale potrivite limbii (de exemplu `#muzicaromaneasca` la română).
+- Înainte de `json.loads` se scot marcajele de cod markdown. Dacă JSON-ul e invalid, se mai încearcă o dată.
+- **Rezerva** (fără internet, fără credit, eroare): `assets/fallback_captions.json` și `assets/pov_texts.json`, în română dacă limba e `ro`, altfel în engleză. Artistul și titlul se adaugă și la rezervă.
+- **A doua rezervă:** dacă fișierele de rezervă lipsesc sau nu sunt JSON valid, `captions.py` folosește câteva texte scrise direct în cod. Pasul de texte nu are voie să oprească aplicația.
+- Rezultatul: `{"vibe", "captions", "hashtags", "pov_texts", "source": "api" | "fallback"}`. `vibe` e mereu completat: cel primit, altfel cel ales de Claude, la rezervă `party`.
+
+---
+
+## 7. Clipurile
+
+### 7.1 Planul de clipuri (îl face `pipeline.py`)
+- Pentru fiecare hook: `karaoke`, `pov`, `beatcut`, în ordinea asta. Total 9.
+- Dacă hook-ul are `has_vocals = false`, în locul lui `karaoke` se face un al doilea `pov`, cu alt text POV.
+- Șabloanele încă nescrise (care lipsesc din `render.TEMPLATES`) se sar.
+- **Fundalurile:** pentru fiecare piesă se amestecă fundalurile din `assets/backgrounds/<vibe>/` și din vibe-ul înrudit (`party`↔`summer`, `sad`↔`night`, `love`↔`night`). Fiecare clip primește alt fundal. Beatcut primește o listă de 4–6 fundaluri. Lista folosită se salvează în câmpul `backgrounds` al clipului (pentru credite).
+- Fiecare clip primește un caption din cele 5, prin rotație, și un text POV diferit.
+- Clipurile se adaugă în `job.json` de la început, cu `status: "pending"`, și devin `ok` sau `error` pe rând.
+- Paralelism: `HOOKLAB_WORKERS` (implicit 2).
+
+### 7.2 Stilurile (detaliile vizuale în `assets/style.md`)
+| Șablon | Cum arată |
+| --- | --- |
+| `karaoke` | rândul de vers în zona de jos-centru, cuvântul cântat se colorează (efectul `\kf` din ASS). Rânduri de maximum 5 cuvinte sau rupte la o pauză mai mare de 0,6 s. **Pe ecran e un singur rând odată:** un rând dispare cel târziu când apare următorul |
+| `pov` | un text POV mare în partea de sus, peste fundal |
+| `beatcut` | fundalul se schimbă la fiecare al doilea beat, cu primul rând de vers sus (fără text dacă hook-ul nu are voce) |
+
+**Pe clip nu apar emoji, nu apare „Artist – Titlu” și nu apare nicio etichetă AI.**
+
+### 7.3 Reguli de randare (pentru toate stilurile)
+- Encoder: `h264_nvenc` dacă există, altfel `h264_videotoolbox`, altfel `libx264`. Dacă encoderul ales dă eroare, clipul se reîncearcă o dată cu `libx264`.
+- **Exportul (identic pentru toate):** `-profile:v high -pix_fmt yuv420p -r 30 -b:v 8M -maxrate 10M -bufsize 16M -c:a aac -b:a 192k -ar 44100 -movflags +faststart`.
+- **Audio:** segmentul hook-ului, `afade` la intrare (0,3 s) și la ieșire (0,5 s), apoi `loudnorm=I=-14:TP=-1.5:LRA=11`.
+- **Fundal:** intrare cu `-stream_loop -1`, pornit de la o secundă aleatorie, adus la 1080×1920 (`scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,setsar=1`), întunecat ușor (`eq=brightness=-0.08`). Ieșirea are `-t <durata hook-ului>`.
+- **Beatcut:** câte o intrare ffmpeg pentru **fiecare** segment (`-ss <start aleator> -t <lungimea segmentului> -i <fundal>`; același fișier poate apărea de mai multe ori), apoi `concat`. Așa nu e nevoie de `split`, iar ffmpeg nu ține în memorie cadre de care nu are încă nevoie (testat: 16 segmente, 16 s, merge).
+- **Textul:** fișiere `.ass` cu `PlayResX: 1080`, `PlayResY: 1920`, filtrul `subtitles=<fișier>:fontsdir=assets/fonts`, căi relative cu „/”.
+- **Fontul:** implicit **Montserrat** (are ș, ț, ă, î, â). În `.ass`: karaoke și beatcut au `Fontname` = `Montserrat`, `Bold` = -1 (fișierul `Montserrat-Bold.ttf`); POV are `Fontname` = `Montserrat Black`, `Bold` = 0 (fișierul `Montserrat-Black.ttf`; numele de familie din fișier e exact „Montserrat Black”, verificat). Opțional **Anton** (testat, are și el diacriticele), ales din formular prin câmpul `font` și salvat în `job["font"]`; mărimile pentru Anton sunt în `assets/style.md`. Dacă `font` lipsește sau nu e implementat încă, se folosește Montserrat. Fișierele `Montserrat-Bold.ttf`, `Montserrat-Black.ttf` și `Anton-Regular.ttf` stau în `assets/fonts/`.
+- **Zona sigură (comună TikTok + Instagram):** textul stă doar în dreptunghiul x 60–918, y 220–1500 (sus 220 px, jos 420 px, stânga 60 px, dreapta 162 px liberi).
+- `HOOKLAB_SAFEZONE=1` desenează pe clip chenarul zonei sigure (`drawbox`), doar pentru verificare.
+- ffmpeg rulează cu `cwd` în folderul proiectului. Fișierele temporare au nume unice pe clip (`tmp_<hook>_<template>.ass`) și se șterg la final.
+- **Verificare cu ffprobe după fiecare clip:** 1080×1920, `yuv420p`, durată între 8 și 20 s, are audio. Dacă nu trece, clipul primește `"status": "error"` și mesajul în `error`.
+- `render.py` are lista `TEMPLATES` cu șabloanele care merg deja. Pentru `beatcut`, `render_clip` apelează `beatcut.render_beatcut` și îi pune la dispoziție funcțiile comune (`pick_encoder`, `EXPORT_ARGS`, `audio_filter`, `check_clip`, `ass_header`).
+
+### 7.4 Creditele
+Pentru fiecare clip, `clip_XX_credits.txt` conține: piesa (artist, titlu), fundalurile folosite cu autorul și linkul din `assets/credits.csv`, și rândul „Text propus de AI (Claude)” dacă `captions_source` e `api`.
+
+---
+
+## 8. Serverul și pagina
+
+### 8.1 Adresele
+| Cerere | Ce trimite | Ce primește |
+| --- | --- | --- |
+| `POST /jobs` | formular multipart (secțiunea 1) | `{"job_id": "..."}` |
+| `GET /jobs/{job_id}` | – | `job.json` |
+| `GET /jobs/{job_id}/zip` | – | ZIP cu clipurile reușite, creditele și `texte.txt` |
+| `GET /demo` | – | jobul din `backup/demo1/job.json`, cu căile rescrise spre `backup/demo1/` |
+| `GET /demo/zip` | – | ZIP din `backup/demo1/` |
+| `GET /fake_job.json` | – | biletul de exemplu |
+| `GET /` | – | `web/index.html` |
+| `/fonts/...` | – | fișierele din `assets/fonts/` (pagina își ia de aici Montserrat, fără internet) |
+| `/brand/...` | – | fișierele din `assets/brand/` (logo-ul) |
+| `/outputs/...`, `/backup/...` | – | fișierele, `.mp4` ca `video/mp4` și `.mp3` ca `audio/mpeg`, **cu suport pentru cereri Range (206)** |
+
+- Erorile: cod HTTP potrivit și `{"detail": "mesaj scurt în română"}`. 400 = fișier greșit sau prea mare, 404 = job inexistent, 409 = „Se lucrează deja la o piesă. Așteaptă să se termine.”
+- Fișierele urcate se salvează cu nume fixe: `song.mp3`, `lyrics.txt`.
+- O piesă mai scurtă de 30 de secunde: `status.step = "error"`, `status.text = "Piesa e prea scurtă (minimum 30 de secunde)."`
+- În ZIP, clipurile primesc nume citibile: `<Artist>_<Label>_<sablon>.mp4` (fără spații și diacritice; dacă nu e artist, `HookLab`). Dacă un nume se repetă (de exemplu două clipuri POV pe un hook fără voce), al doilea primește `_2`.
+
+### 8.2 Reguli pentru server
+- Un singur job odată. Pipeline-ul rulează într-un thread în fundal. Blocarea se eliberează oricum se termină pipeline-ul, inclusiv la eroare (`try/finally`); o excepție neprinsă pune `status.step = "error"`.
+- `job.json` se scrie atomic: întâi `job.json.tmp`, apoi `os.replace`, mereu sub un singur `threading.Lock` (clipurile se randează în paralel).
+- Pe Windows, `os.replace` poate da `PermissionError` dacă fișierul e citit exact atunci: se reîncearcă de 10 ori la 50 ms. La fel la citirea din `GET /jobs/{job_id}`.
+- Importurile `hooks`, `lyrics`, `captions`, `render` se fac în interiorul funcțiilor, mereu ca `from app import hooks` (serverul și testele rulează din folderul proiectului; așa se leagă toate fișierele într-o singură aplicație). Între ele, modulele se importă la fel (`from app import render`, `from app import beatcut`).
+- La pornire se creează `outputs/` și `backup/` dacă lipsesc.
+- `HOOKLAB_PRELOAD=1`: la pornire se apelează `lyrics.load_model()`, ca primul job să nu aștepte încărcarea Whisper. Implicit e oprit.
+- Dacă un clip eșuează, celelalte merg mai departe. Eroarea completă ajunge în `outputs/<job_id>/error.log`.
+
+### 8.3 Pagina (`web/index.html`)
+
+**Machetele** sunt în `docs/design_pagina_laptop.png` și `docs/design_pagina_telefon.png`. Pagina se face **după ele** (Claude Code poate citi imagini). Stilul e cel al HACKSTAGE și Global Records: negru, auriu, Montserrat Black, etichete monospace.
+
+**Culorile (exact):**
+| Rol | Culoare |
+| --- | --- |
+| fundal | `#0B0B0C` |
+| card | `#141416`, card în card `#1A1A1D` |
+| linii | `#26262A` |
+| text | `#F5F5F2` |
+| text secundar | `#8C8C91` |
+| **accent auriu** (Global Records) | `#A69467`, varianta deschisă `#C9B78A` |
+| text pe auriu | `#191919` |
+
+Un singur accent: auriul apare **doar** pe butonul principal, pe Hook Score, pe etichetele active și pe ZIP. Nimic altceva colorat.
+
+**Fonturile:**
+- titluri, tipul momentului, scorurile: **Montserrat 900**, MAJUSCULE, `letter-spacing: -0.04em` (din `/fonts/Montserrat-Black.ttf`, cu `@font-face`; dacă lipsește, `"Helvetica Neue", Arial, sans-serif`);
+- etichete și butoane: monospace (`ui-monospace, "SF Mono", Menlo, Consolas, monospace`), 11–12 px, MAJUSCULE, `letter-spacing: 0.12em`;
+- text normal: `"Helvetica Neue", Helvetica, Arial, system-ui, sans-serif`.
+
+**Forme:** carduri cu colțuri de 22 px (18 px pe telefon); butoane-pastilă (`border-radius: 999px`), cel principal plin auriu, celelalte doar cu contur `#3A3A3E`; câmpuri cu colțuri de 12 px.
+
+**Structura, de sus în jos:**
+1. Bara de sus: logo-ul (stânga, 46 px înălțime) și eticheta „HACKSTAGE 2026 · CONTENT & PRODUCTION” (dreapta, ascunsă pe telefon).
+2. Titlul mare: „GĂSEȘTE MOMENTUL.” (alb) / „FĂ CAMPANIA.” (gri `#3A3A3E`), sub el „Alte aplicații editează video. Noi analizăm piesa…”.
+3. `01 · PIESA`: card cu zona de upload (dreptunghi cu margine punctată) și câmpurile Artist, Titlu, Limba, Vibe, Versuri (opțional), Font (opțional, dacă există), plus butonul auriu „GENEREAZĂ” (devine „SE GENEREAZĂ…”, estompat, cât rulează).
+4. `02 · ANALIZA`: 4 segmente (MOMENTE · VERSURI · TEXTE · CLIPURI) care se umplu cu auriu, plus `status.text` în dreapta.
+5. `03 · MOMENTELE`: câte un card pe hook: tipul (Montserrat 900), intervalul și „recomandat: …” (monospace), motivul, **Hook Score mare, auriu**, 3 bare subțiri albe (Repetiție, Energie, Intrare), butonul „▶ ASCULTĂ MOMENTUL”, apoi clipurile lui.
+6. Clipurile: carduri 9:16 cu colțuri rotunjite, maximum 250 px lățime pe laptop (3 pe rând), 2 pe rând pe telefon; dedesubt stilul, caption-ul, „COPIAZĂ” și „DESCARCĂ”.
+7. Jos: „⬇ DESCARCĂ TOT · ZIP” (auriu) și „<N> clipuri · 1080×1920 · credite incluse” (N = clipurile reușite).
+
+**Logo-ul:** `assets/brand/logo_hooklab.svg` se pune **inline** în pagină (copiat ca SVG, nu ca imagine), ca să poată fi animat. „HOOK” peste „LAB”, iar A-ul din LAB e o eprubetă cu lichid auriu (`.hl-liquid`) și bule (`.hl-bubbles`).
+
+**Animațiile (ieftine, doar CSS și puțin JavaScript):**
+- **eprubeta se umple cu progresul:** lichidul e dreptunghiul `.hl-liquid` din SVG. Nivelul se face schimbând atributul `y`: `y = 160` înseamnă gol, `y = 111` înseamnă plin (unde începe gâtul eprubetei), iar `height` (64 în fișier) nu se schimbă (partea care iese din eprubetă e ascunsă de `clip-path`). La `status.percent = p`: `y = 160 − p/100 × 49`, cu tranziție de 0,6 s. Fără job, rămâne la nivelul din fișier (jumătate);
+- **bulele urcă** prin eprubetă cât rulează un job (animație CSS în buclă, oprită când jobul e gata);
+- **cardurile de hook apar pe rând** (opacitate + ridicare de 12 px, 120 ms între ele) când apar în `job.hooks`;
+- **scorul numără** de la 0 la valoarea lui în 0,6 s, o singură dată pe card;
+- segmentele de progres se umplu lin;
+- totul se oprește dacă sistemul cere mișcare redusă (`prefers-reduced-motion`).
+
+**Comportament:**
+- `?demo=1`: cere `GET /demo`, afișează eticheta vizibilă **„REZULTAT GENERAT ANTERIOR”**, ZIP din `/demo/zip`.
+- `?fake=1`: nu apelează serverul, citește `/fake_job.json` și simulează progresul în 10 secunde.
+- `?job=<id>`: după „Generează”, adresa primește `job_id`; la reîncărcare pagina continuă cu același job.
+- Cardurile de hook apar **imediat ce există `job.hooks`** și se actualizează dacă `start`/`end` se schimbă după pasul de versuri.
+- Video-urile au `controls playsinline preload="metadata"`. Un clip `pending` e un dreptunghi 9:16 cu „se generează…”, unul `error` arată mesajul.
+- „COPIAZĂ” merge și pe `http://` (dacă `navigator.clipboard` nu există: `textarea` ascuns + `document.execCommand('copy')`), apoi scrie „COPIAT ✓”.
+- Sub clipuri, mic: „Text propus de AI” (dacă `captions_source` e `api`) și „Pe TikTok: alege sunetul oficial al piesei, dacă există”.
+- Pe pagină scrie „Hook Score”, niciodată „scor viral”. Totul în română. Fără fișiere de pe internet.
+
+---
+
+## 9. Modurile de lucru
+
+| Variabilă | Ce face |
+| --- | --- |
+| `HOOKLAB_FAKE=1` | **mod de probă:** pipeline-ul nu importă nimic greu, așteaptă o secundă pe pas și întoarce datele din `fake_job.json` (pe laptopurile fără placă video) |
+| (fără variabilă) | **mod mixt:** dacă un modul nu are încă funcția cerută (fișierul nu există încă, e gol, `ImportError`, `AttributeError`), pasul folosește datele din `fake_job.json` și numele pasului intră în `status.simulated`. Două excepții, ca să nu se strice datele reale: dacă lipsește doar `refine_hooks`, hook-urile reale **rămân**, primesc cuvintele din intervalul lor și `has_vocals` (≥ 4 cuvinte); dacă versurile sunt simulate, dar hook-urile sunt reale, cuvintele din `fake_job.json` se mută în timp ca să înceapă la startul fiecărui hook real (karaoke se poate testa înainte să fie gata `lyrics.py`) |
+| `HOOKLAB_PRELOAD=1` | Whisper se încarcă la pornirea serverului (pentru demo) |
+| `HOOKLAB_DEMUCS=1` | pornește separarea vocii cu Demucs |
+| `HOOKLAB_WORKERS=2` | câte clipuri se randează în paralel |
+| `HOOKLAB_SAFEZONE=1` | desenează chenarul zonei sigure pe clipuri |
+
+---
+
+## 10. Pornirea serverului
+
+| Laptop | Comanda |
+| --- | --- |
+| Gaming (aplicația reală) | `uvicorn app.server:app --port 8000` (**fără `--reload`**; după fiecare Pull: Ctrl+C și pornești din nou) |
+| Gaming, pentru demo | PowerShell: `$env:HOOKLAB_PRELOAD="1"`, apoi `uvicorn app.server:app --port 8000` |
+| Varu-dezosatu (teste reale) | `uvicorn app.server:app --port 8000 --reload` |
+| Mac Intel (mod de probă) | `HOOKLAB_FAKE=1 uvicorn app.server:app --port 8000 --reload` |
+| Corporate (mod de probă, PowerShell) | `$env:HOOKLAB_FAKE="1"`, apoi `uvicorn app.server:app --port 8000 --reload` |
+| Bonus: telefon pe hotspot-ul Gaming | `uvicorn app.server:app --host 0.0.0.0 --port 8000`, telefonul deschide `http://192.168.137.1:8000` |
+
+Aplicația se deschide în browser la `http://localhost:8000`.
+
+---
+
+## 11. Pachete
+
+- **Gaming și Varu-dezosatu:** `requirements.txt` (cu `torch` + `torchaudio` de pe indexul CUDA pytorch.org).
+- **Mac Intel și Corporate (mod de probă):** `requirements-usor.txt`.
+- Python **3.11** pe toate laptopurile care rulează cod.
+
+---
+
+## 12. Structura folderului
+
+```
+hooklab/
+  README.md, START_AICI.md, fake_job.json, requirements*.txt, .gitignore, .env.example
+  app/       codul Python (nu există până pe 12 decembrie)
+  web/       index.html (nu există până pe 12 decembrie)
+  assets/    style.md, pov_texts.json, fallback_captions.json, chorus.txt, credits.csv   (în Git)
+             brand/ (logo-ul, în Git)
+             backgrounds/<vibe>/, songs/, fonts/                                        (doar pe stick, nu în Git)
+  docs/      descriere_juriu.md, design_pagina_*.png, documentatie_tehnica.*, ghid_utilizator.*
+  outputs/   rezultatele (nu se urcă)
+  backup/    setul pentru Demo Instant (nu se urcă)
+```
+
+---
+
+## 13. Pentru juriu (se completează pe 12 decembrie)
+
+Secțiunea finală o completează Eduard la 21:00, din `docs/descriere_juriu.md`: ce face aplicația, cum se pornește, bibliotecile și componentele open-source folosite, uneltele AI folosite (Claude Code pentru scrierea codului, Claude API pentru texte, Whisper pentru transcriere) și ce parte a fost scrisă cu ajutorul AI.
+
+---
+
+## 14. Documentația (se generează pe 12 decembrie, după freeze)
+
+Două documente, făcute de Claude Code din codul final, cu logo-ul și stilul paginii, apoi salvate ca PDF din Chrome (Ctrl+P → „Save as PDF”, A4):
+
+| Document | Pentru cine | Ce conține |
+| --- | --- | --- |
+| `docs/documentatie_tehnica.html` → `docs/HookLab_Documentatie_Tehnica.pdf` | admin / tehnic (cine instalează și întreține aplicația) | arhitectura, modulele și fișierele, contractul `job.json`, adresele serverului, instalarea pe Windows și Mac, variabilele de mediu, pornirea, depanarea, limitele cunoscute, bibliotecile și licențele |
+| `docs/ghid_utilizator.html` → `docs/HookLab_Ghid_Utilizator.pdf` | utilizatorul final (omul de social media de la label) | ce face HookLab, pașii (urci piesa → asculți momentele → descarci clipurile), cum citești Hook Score, cum postezi pe TikTok și Instagram (sunetul oficial, eticheta AI), întrebări frecvente |
+
+Ambele folosesc logo-ul din `assets/brand/` (pe fond închis pe copertă), culorile și fonturile din secțiunea 8.3, și sunt făcute pentru tipar (A4, margini, cuprins, numere de pagină).

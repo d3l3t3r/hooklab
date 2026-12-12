@@ -1,0 +1,46 @@
+{
+  "ro": {
+    "party": {
+      "captions": ["refrenul ăsta e motivul pentru care nu plecăm acasă", "volumul la maxim, fără discuții", "când DJ-ul pune exact piesa ta", "trimite-i-o prietenului care dansează primul", "seara abia acum începe"],
+      "hashtags": ["#party", "#muzicaromaneasca", "#piesanoua"]
+    },
+    "summer": {
+      "captions": ["piesa care miroase a mare", "drumul spre vară are coloana asta sonoră", "geamurile jos, volumul sus", "vara asta are un refren", "salvează piesa pentru concediu"],
+      "hashtags": ["#vara", "#muzicaromaneasca", "#piesanoua"]
+    },
+    "sad": {
+      "captions": ["piesa pe care o asculți când nu vrei să vorbești", "unele versuri spun tot", "pentru serile în care te gândești prea mult", "trimite-i-o cuiva la care te gândești", "pune căștile și lasă-te dus"],
+      "hashtags": ["#trist", "#muzicaromaneasca", "#piesanoua"]
+    },
+    "night": {
+      "captions": ["orașul noaptea sună exact așa", "piesa pentru drumul de la 2 noaptea", "luminile orașului și refrenul ăsta", "noaptea e mai lungă cu piesa asta", "căștile pe urechi, telefonul pe silențios"],
+      "hashtags": ["#noapte", "#muzicaromaneasca", "#piesanoua"]
+    },
+    "love": {
+      "captions": ["piesa pe care o dedici fără să spui nimic", "trimite-i-o persoanei la care te-ai gândit", "unele refrene sunt despre cineva anume", "pentru noi doi", "dacă te-ai gândit la cineva, trimite-i-o"],
+      "hashtags": ["#iubire", "#muzicaromaneasca", "#piesanoua"]
+    }
+  },
+  "en": {
+    "party": {
+      "captions": ["this chorus is why we're not going home", "volume up, no questions", "when the DJ plays exactly your song", "send this to the friend who dances first", "the night is just getting started"],
+      "hashtags": ["#party", "#newmusic", "#nowplaying"]
+    },
+    "summer": {
+      "captions": ["this song smells like the sea", "the road to summer has a soundtrack", "windows down, volume up", "this summer has a chorus", "save this for your holiday"],
+      "hashtags": ["#summer", "#newmusic", "#nowplaying"]
+    },
+    "sad": {
+      "captions": ["the song you play when you don't want to talk", "some lyrics say it all", "for the nights you think too much", "send this to someone on your mind", "headphones on, let it hit"],
+      "hashtags": ["#sad", "#newmusic", "#nowplaying"]
+    },
+    "night": {
+      "captions": ["the city at night sounds exactly like this", "the 2am drive song", "city lights and this chorus", "the night feels longer with this song", "headphones in, phone on silent"],
+      "hashtags": ["#night", "#newmusic", "#nowplaying"]
+    },
+    "love": {
+      "captions": ["the song you dedicate without saying a word", "send this to the person you just thought of", "some choruses are about someone", "for the two of us", "if someone came to mind, send it"],
+      "hashtags": ["#love", "#newmusic", "#nowplaying"]
+    }
+  }
+}

@@ -1,0 +1,7 @@
+# Mac Intel și Corporate (mod de probă, fără placă video), Python 3.11, în .venv
+#    pip install -r requirements-usor.txt
+fastapi
+uvicorn[standard]
+python-multipart
+python-dotenv
+anthropic

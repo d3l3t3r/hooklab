@@ -1,0 +1,16 @@
+{
+  "ro": {
+    "party": ["POV: refrenul începe și toată lumea urlă", "POV: ultima piesă înainte să se aprindă luminile", "POV: prietenii tăi știu toate versurile", "POV: e 3 dimineața și nimeni nu pleacă", "POV: DJ-ul a pus piesa ta"],
+    "summer": ["POV: drumul spre mare la 5 dimineața", "POV: prima seară de vară cu prietenii", "POV: geamurile jos pe autostradă", "POV: apusul și piesa asta în boxă", "POV: concediul abia a început"],
+    "sad": ["POV: îi dai seen și pui piesa asta în căști", "POV: drumul spre casă după o zi grea", "POV: piesa asta e despre voi doi", "POV: ploaia pe geam și versurile astea", "POV: te prefaci că ești bine"],
+    "night": ["POV: orașul doarme și tu conduci", "POV: luminile orașului de pe balcon", "POV: e 2 noaptea și nu ai somn", "POV: drumul spre casă cu căștile pe urechi", "POV: noaptea are coloana ei sonoră"],
+    "love": ["POV: te gândești la cineva anume", "POV: refrenul ăsta e despre tine", "POV: prima întâlnire și piesa asta", "POV: îi trimiți piesa fără să spui nimic", "POV: dansați în bucătărie"]
+  },
+  "en": {
+    "party": ["POV: the chorus drops and everyone screams", "POV: last song before the lights come on", "POV: your friends know every word", "POV: it's 3am and nobody's leaving", "POV: the DJ played your song"],
+    "summer": ["POV: driving to the sea at 5am", "POV: first summer night with your friends", "POV: windows down on the highway", "POV: sunset and this song on the speaker", "POV: holiday just started"],
+    "sad": ["POV: you leave them on read and put this on", "POV: the ride home after a long day", "POV: this song is about you two", "POV: rain on the window and these lyrics", "POV: pretending you're fine"],
+    "night": ["POV: the city sleeps and you drive", "POV: city lights from the balcony", "POV: it's 2am and you can't sleep", "POV: walking home with headphones in", "POV: the night has its own soundtrack"],
+    "love": ["POV: thinking about someone specific", "POV: this chorus is about you", "POV: first date and this song", "POV: you send them this without a word", "POV: dancing in the kitchen"]
+  }
+}
