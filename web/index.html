@@ -103,6 +103,13 @@ section { margin-top: 56px; }
 .clip .badge { position: absolute; top: 10px; left: 10px; z-index: 1; padding: 6px 12px; border-radius: 999px; background: rgba(11,11,12,.7); border: 1px solid var(--line2); font-family: var(--mono); font-size: 10px; letter-spacing: .12em; text-transform: uppercase; pointer-events: none; }
 .clip .ph { position: absolute; inset: 0; display: grid; place-items: center; text-align: center; padding: 20px; color: var(--muted); font-family: var(--mono); font-size: 11px; letter-spacing: .12em; text-transform: uppercase; }
 .clip .ph.pending { background: linear-gradient(110deg, #141416 30%, #1f1f23 50%, #141416 70%); background-size: 250% 100%; animation: shimmer 1.6s linear infinite; }
+.clip .ph.loading, .clip .ph.pending { display:flex; flex-direction:column; justify-content:center; gap:10px; pointer-events:none; }
+.clip .ph.loading { background:#0f0f11b0; }
+.clip .ph.loading::before, .clip .ph.pending::before { content:""; width:21px; height:21px; border:2px solid #ffffff3b; border-top-color:#e8c980; border-radius:50%; animation:clip-spin .85s linear infinite; }
+.clip .clip-play { position:absolute; inset:50% auto auto 50%; transform:translate(-50%,-50%); z-index:2; background:#0b0b0de8; color:#fff; max-width:calc(100% - 16px); }
+.clip .clip-play:focus-visible, .hook-head:focus-visible { outline:2px solid #e8c980; outline-offset:3px; }
+.clip .clip-meta { font-variant-numeric:tabular-nums; }
+@keyframes clip-spin { to { transform:rotate(360deg); } }
 @keyframes shimmer { from { background-position: 100% 0; } to { background-position: -150% 0; } }
 .clip .info { padding: 14px; display: flex; flex-direction: column; gap: 8px; flex: 1; }
 .clip h4 { font-family: var(--display); font-weight: 900; text-transform: uppercase; letter-spacing: -0.02em; font-size: 15px; margin: 0; }
@@ -457,8 +464,9 @@ section { margin-top: 56px; }
     if (!card) {
       card = el(
         '<article class="card hook' + (i === 0 ? "" : " closed") + '">' +
-          '<div class="hook-head">' +
-            '<div><h3 class="display" data-f="label"></h3><div class="label" data-f="meta"></div></div>' +
+          '<div class="hook-head" role="button" tabindex="0" aria-expanded="' + (i === 0) + '">' +
+            '<div><h3 class="display" data-f="label"></h3><div class="label" data-f="meta"></div>' +
+              '<div class="label" data-f="clip-count" hidden></div></div>' +
             '<div class="score"><div class="n" data-f="score">0.0</div><span class="label">HOOK SCORE</span></div>' +
           "</div>" +
           '<div class="hook-body">' +
@@ -486,7 +494,13 @@ section { margin-top: 56px; }
           "</div>" +
         "</article>"
       );
-      card.querySelector(".hook-head").addEventListener("click", function () { card.classList.toggle("closed"); });
+      var head = card.querySelector(".hook-head");
+      head.addEventListener("click", function () {
+        head.setAttribute("aria-expanded", String(!card.classList.toggle("closed")));
+      });
+      head.addEventListener("keydown", function (event) {
+        if (event.key === "Enter" || event.key === " ") { event.preventDefault(); head.click(); }
+      });
       card.querySelector('[data-f="play"]').addEventListener("click", function () { togglePlay(card, key); });
       wireEditor(card, key);
       $("hooks").appendChild(card);
@@ -523,6 +537,9 @@ section { margin-top: 56px; }
     f("coBar").style.width = (Number(h.contrast) || 0) * 10 + "%";
 
     var clips = (job.clips || []).filter(function (c) { return c.hook_index === key; });
+    var ready = clips.filter(function (c) { return c.status === "ok" && c.file; }).length;
+    f("clip-count").hidden = !clips.length;
+    f("clip-count").textContent = ready + " / " + clips.length + " clipuri gata";
     clips.forEach(function (c) { renderClip(job, c, f("clips")); });
     var note = f("note");
     if (clips.length) {
@@ -669,28 +686,39 @@ section { margin-top: 56px; }
   function renderClip(job, c, box) {
     var old = state.clipEls[c.id];
     var canSelect = MODE === "live" && job.status.step === "done" && job.revision?.status !== "pending";
-    var sig = JSON.stringify([c.status, c.file, c.caption, c.error, c.keep, c.source, canSelect]);
-    if (old && old._sig === sig) return;
     var name = TEMPLATE_NAMES[c.template] || c.template || "Clip";
     if (c.source === "original") name += " · Video original";
     if (c.source === "library" && (job.source_video || job.source_mode === "mixed")) name += " · Bibliotecă";
     if (c.source === "stock") name += " · Pexels";
+    var h = (job.hooks || []).find(function (hook) { return hook.index === c.hook_index; });
+    var meta = h ? mmss(h.start) + "–" + mmss(h.end) + (job.font ? " · " + job.font : "") : "";
+    var sig = JSON.stringify([c.status, c.file, c.caption, c.error, name, meta, c.stock_material]);
+    if (old && old._sig === sig) {
+      syncClipSelection(old, c, canSelect);
+      return;
+    }
+    var hasVideo = c.status === "ok" && !!c.file;
     var frame;
-    if (c.status === "ok") {
-      frame = '<video controls playsinline preload="metadata" src="' + esc(url(c.file)) + '"></video>' +
-              '<div class="ph" hidden>fișierul nu a putut fi încărcat</div>';
+    if (hasVideo) {
+      frame = '<video controls playsinline preload="metadata" aria-label="' + esc(name) + '"></video>' +
+              '<div class="ph loading" role="status">Se încarcă preview-ul…</div>' +
+              '<button class="btn clip-play" type="button" hidden aria-label="Previzualizează ' + esc(name) +
+                '">▶ Preview</button>';
     } else if (c.status === "error") {
-      frame = '<div class="ph">' + esc(c.error || "clipul nu a putut fi generat") + "</div>";
+      frame = '<div class="ph" role="status">' + esc(c.error || "Clipul nu a putut fi generat.") + "</div>";
+    } else if (c.status === "ok") {
+      frame = '<div class="ph">Preview indisponibil pentru clipul simulat.</div>';
     } else {
-      frame = '<div class="ph pending">se generează…</div>';
+      frame = '<div class="ph pending" role="status">Se generează…</div>';
     }
     var node = el(
       '<div class="clip">' +
         '<div class="frame"><span class="badge">' + esc(name) + "</span>" + frame + "</div>" +
-        '<div class="info"><h4>' + esc(name) + '</h4><div class="cap">' + esc(c.caption || "") + "</div>" +
+        '<div class="info"><h4>' + esc(name) + '</h4>' + (meta ? '<div class="label clip-meta">' + esc(meta) + '</div>' : '') +
+          '<div class="cap">' + esc(c.caption || "") + "</div>" +
           '<div class="acts">' +
             '<button class="btn" type="button" data-copy>COPIAZĂ</button>' +
-            '<a class="btn' + (c.status === "ok" ? "" : " off") + '" href="' + esc(url(c.file)) + '" download>DESCARCĂ</a>' +
+            (hasVideo ? '<a class="btn" href="' + esc(url(c.file)) + '" download>DESCARCĂ</a>' : '') +
           "</div>" +
         "</div>" +
       "</div>"
@@ -703,23 +731,28 @@ section { margin-top: 56px; }
       if (c.stock_material?.author) credit.textContent += " · " + c.stock_material.author;
       node.querySelector(".info").append(source);
     }
-    if (c.status === "ok" && c.file && MODE === "live") {
+    if (hasVideo && MODE === "live") {
       var choice = el('<label><input type="checkbox"> Păstrează în ZIP</label>');
       var checkbox = choice.querySelector("input");
       var selectionError = el('<div class="label status-err" role="status"></div>');
-      checkbox.checked = c.keep !== false;
-      checkbox.disabled = !canSelect;
+      node._checkbox = checkbox;
       choice.append(selectionError);
       node.querySelector(".info").append(choice);
       checkbox.addEventListener("change", async function () {
+        var previous = node._clip.keep;
+        var keep = checkbox.checked;
+        node._selecting = true;
         checkbox.disabled = true;
+        selectionError.textContent = "";
         try {
-          await revise("/clips/" + encodeURIComponent(c.id) + "/selection", "PATCH", {keep: checkbox.checked});
+          await revise("/clips/" + encodeURIComponent(c.id) + "/selection", "PATCH", {keep: keep});
+          node._clip = {...node._clip, keep: keep};
         } catch (error) {
           selectionError.textContent = error.message;
-          checkbox.checked = c.keep !== false;
+          node._clip = {...node._clip, keep: previous};
         } finally {
-          checkbox.disabled = !canSelect;
+          node._selecting = false;
+          syncClipSelection(node, node._clip, node._canSelect);
         }
       });
     }
@@ -734,14 +767,57 @@ section { margin-top: 56px; }
         finally { retry.disabled = false; }
       });
     }
-    var v = node.querySelector("video");
-    if (v) v.addEventListener("error", function () { v.hidden = true; node.querySelector(".ph").hidden = false; });
+    if (hasVideo) wireClipPreview(node, url(c.file));
+    syncClipSelection(node, c, canSelect);
     node.querySelector("[data-copy]").addEventListener("click", function (e) {
       var tags = (state.job && state.job.hashtags || []).join(" ");
       copy((c.caption || "") + (tags ? "\n\n" + tags : ""), e.currentTarget);
     });
-    if (old) box.replaceChild(node, old); else box.appendChild(node);
+    if (old) {
+      old.querySelector("video")?.pause();
+      box.replaceChild(node, old);
+    } else box.appendChild(node);
     state.clipEls[c.id] = node;
+  }
+
+  function syncClipSelection(node, clip, canSelect) {
+    node._clip = clip;
+    node._canSelect = canSelect;
+    if (node._checkbox && !node._selecting) {
+      node._checkbox.checked = clip.keep !== false;
+      node._checkbox.disabled = !canSelect;
+    }
+  }
+
+  function wireClipPreview(node, source) {
+    var video = node.querySelector("video"), message = node.querySelector(".ph");
+    var play = node.querySelector(".clip-play");
+    function loading() {
+      message.textContent = "Se încarcă preview-ul…";
+      message.classList.add("loading");
+      message.hidden = false;
+      play.hidden = true;
+    }
+    function ready() {
+      message.hidden = true;
+      play.hidden = !video.paused;
+    }
+    function failed() {
+      message.textContent = "Preview-ul nu a putut fi încărcat.";
+      message.classList.remove("loading");
+      message.hidden = false;
+      play.hidden = true;
+    }
+    ["loadedmetadata", "canplay", "playing", "pause", "ended"].forEach(function (event) {
+      video.addEventListener(event, ready);
+    });
+    video.addEventListener("waiting", loading);
+    video.addEventListener("error", failed);
+    play.addEventListener("click", function () {
+      if (video.readyState < 3) loading();
+      video.play().catch(function () { if (video.error) failed(); else ready(); });
+    });
+    video.src = source;
   }
 
   // ---------- COPIAZĂ (merge și pe http://) ----------

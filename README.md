@@ -263,7 +263,8 @@ Un singur accent: auriul apare **doar** pe butonul principal, pe Hook Score, pe 
 - `?fake=1`: nu apelează serverul, citește `/fake_job.json` și simulează progresul în 10 secunde.
 - `?job=<id>`: după „Generează”, adresa primește `job_id`; la reîncărcare pagina continuă cu același job.
 - Cardurile de hook apar **imediat ce există `job.hooks`** și se actualizează dacă `start`/`end` se schimbă după pasul de versuri.
-- Video-urile au `controls playsinline preload="metadata"`. Un clip `pending` e un dreptunghi 9:16 cu „se generează…”, unul `error` arată mesajul.
+- Fiecare tile rămâne 9:16 și afișează starea clipului. „Se generează…” are animația de așteptare. „Se încarcă preview-ul…” apare când playerul citește fișierul sau așteaptă date. Când clipul este gata, butonul ▶ pornește preview-ul în tile, cu `controls playsinline preload="metadata"`. O eroare de randare sau de redare apare pe tile-ul afectat. Cu mișcare redusă, stările rămân vizibile și animațiile sunt oprite.
+- Antetul fiecărui hook indică numărul de clipuri gata, inclusiv când cardul este restrâns. Tile-ul afișează șablonul, sursa când există variante, intervalul și fontul. Actualizarea progresului sau a selecției ZIP păstrează playerul. O regenerare reușită înlocuiește previzualizarea cu exportul nou.
 - „COPIAZĂ” merge și pe `http://` (dacă `navigator.clipboard` nu există: `textarea` ascuns + `document.execCommand('copy')`), apoi scrie „COPIAT ✓”.
 - Sub clipuri, mic: „Text propus de AI” (dacă `captions_source` e `api`) și „Pe TikTok: alege sunetul oficial al piesei, dacă există”.
 - Pe pagină scrie „Hook Score”, niciodată „scor viral”. Totul în română. Fără fișiere de pe internet.
@@ -311,6 +312,10 @@ Un singur accent: auriul apare **doar** pe butonul principal, pe Hook Score, pe 
 | Bonus: telefon pe hotspot-ul Gaming | `uvicorn app.server:app --host 0.0.0.0 --port 8000`, telefonul deschide `http://192.168.137.1:8000` |
 
 Aplicația se deschide în browser la `http://localhost:8000`.
+
+**Verificare pe Gaming după actualizare:** rulează `git fetch origin` și `git pull --ff-only origin main` în folderul Hooklab. Repornește serverul din acel folder. Verifică `ffmpeg -version`, `ffprobe -version` și `python -c "import faster_whisper"` în mediul virtual folosit pentru Uvicorn. Păstrează fundalurile MP4 în `assets/backgrounds/` și fonturile din kit în `assets/fonts/`. Pentru Stock online, configurează `PEXELS_API_KEY` în mediul serverului sau în fișierul local `.env`.
+
+Încarcă întâi un MP3 cu voce și alege biblioteca locală. Verifică transcrierea temporizată, redarea unui tile din Creștere, corecția manuală și exportul ZIP. Încarcă apoi un MP4 cu sunet și verifică preview-ul sursei originale și al bibliotecii. Cu Pexels configurat, testează și o variantă stock. Prima rulare Whisper poate descărca modelul.
 
 ---
 
