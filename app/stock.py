@@ -58,6 +58,8 @@ def find_video(query, directory):
     try:
         with opener.open(Request(f"{_SEARCH}?{params}", headers={"Authorization": key}), timeout=8) as response:
             data = json.loads(response.read(2 * 1024 * 1024))
+        if not isinstance(data, dict) or not isinstance(data.get("videos"), list):
+            raise StockUnavailable("Pexels a returnat un răspuns invalid. Reîncearcă mai târziu.")
         for video in data.get("videos", []):
             if video.get("duration", 0) < 6:
                 continue
@@ -88,7 +90,7 @@ def find_video(query, directory):
         raise StockUnavailable("Pexels nu a putut furniza clipul. Reîncearcă mai târziu.") from error
     except StockUnavailable:
         raise
-    except (OSError, URLError, ValueError, TypeError, KeyError) as error:
+    except (OSError, URLError, ValueError, TypeError, KeyError, AttributeError) as error:
         raise StockUnavailable("Stock-ul Pexels nu a răspuns sau a trimis un fișier invalid.") from error
     raise StockUnavailable("Pexels nu a găsit un fundal video pentru acest moment.")
 
