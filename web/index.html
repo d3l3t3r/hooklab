@@ -3,6 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" type="image/png" href="/brand/hooklab-final.png">
 <title>HookLab – găsește momentul</title>
 <style>
 @font-face { font-family: "MontserratBlack"; src: url("/fonts/Montserrat-Black.ttf") format("truetype"); font-weight: 900; font-display: swap; }
@@ -24,7 +25,7 @@ a { color: inherit; }
 [hidden] { display: none !important; }
 
 /* bara de sus */
-.top { display: flex; justify-content: space-between; align-items: center; padding: 22px 0 50px; }
+.top { display: flex; justify-content: space-between; align-items: center; padding: 20px 0 32px; }
 .logo { height: 46px; width: auto; display: block; }
 .hl-liquid { transition: y .6s ease; }
 .running .hl-bubbles circle { animation: bubble 1.6s ease-in infinite; transform-box: fill-box; }
@@ -177,28 +178,61 @@ section { margin-top: 56px; }
   .history-messages { max-height:18rem; overflow:auto }
   .history-messages li, .history-suggestions p { white-space:pre-wrap }
   .history-message { color:var(--muted); line-height:1.55 }
+
+  .brand { display:inline-flex; align-items:center; gap:12px; color:var(--text); text-decoration:none }
+  .brand-mark { width:52px; height:52px; flex:none; position:relative; border-radius:50%;
+    overflow:hidden; background:var(--card); box-shadow:0 0 0 1px #e0c26580 }
+  .brand-mark img, .brand-mark .logo { display:block; width:100%; height:100%; object-fit:cover }
+  .brand-mark .logo { display:none; padding:10px }
+  .running .brand-mark img { display:none }
+  .running .brand-mark .logo { display:block }
+  .brand-word { font:900 28px/1 var(--display); letter-spacing:-.055em }
+  .brand-word strong { color:#e0c265 }
+  .hero { position:relative; isolation:isolate; padding-top:8px }
+  .hero-waves { position:absolute; inset:-32px 0 -24px; width:100%; height:calc(100% + 56px);
+    z-index:-1; pointer-events:none; mask-image:linear-gradient(transparent,#000 22%,#000 75%,transparent) }
+  .hero h1 { font-size:clamp(34px,6.4vw,76px); line-height:.97; text-wrap:balance }
+  .hero h1 .hero-line { display:flex; flex-wrap:wrap; gap:0 .28em }
+  .hero h1 .hero-keyword { color:var(--gold); display:inline-block }
+  .hero p { margin-top:20px }
+  .field select { min-height:28px; color-scheme:dark; cursor:pointer }
+  .field select:focus-visible { outline:2px solid var(--gold2); outline-offset:3px; border-radius:3px }
+  .drop .ico { width:44px; height:44px }
+  .form .field { border-radius:16px }
+  .form #go { border-radius:0; border-color:#e0c265; background:var(--text); color:var(--bg); min-height:46px }
+  .form #go:hover { background:#eee2bc }
+  #videoSourceField { grid-column:1 / -1 }
+  @media(max-width:640px) {
+    .top { padding-bottom:22px }
+    .top > .label { display:none }
+    .drop { min-height:130px }
+  }
 </style>
 </head>
 <body>
 <div class="wrap" id="app">
 
   <header class="top">
-    <!-- logo inline (assets/brand/logo_hooklab.svg), ca să se poată anima -->
-    <svg class="logo" id="logo" xmlns="http://www.w3.org/2000/svg" viewBox="-10 -10 337.0 180.0" role="img" aria-label="HookLab">
-      <title>HookLab</title>
-      <defs>
+    <a class="brand" href="/" aria-label="HookLab">
+      <span class="brand-mark">
+        <img src="/brand/hooklab-final.png" width="52" height="52" alt="">
+        <svg class="logo" id="logo" xmlns="http://www.w3.org/2000/svg" viewBox="106 80 96 86" aria-hidden="true">
+        <title>HookLab</title>
+        <defs>
         <clipPath id="hl-flask"><path d="M143.5,96.0 L165.5,96.0 L165.5,111.0 L194.5,153.0 Q196.5,160.0 187.5,160.0 L121.5,160.0 Q112.5,160.0 114.5,153.0 L143.5,111.0 Z"/></clipPath>
         <linearGradient id="hl-gold" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#C9B78A"/><stop offset="1" stop-color="#A69467"/></linearGradient>
-      </defs>
-      <g class="hl-letters" fill="#F5F5F2"><path d="M51.1 70.0V0.0H74.7V70.0ZM5.7 70.0V0.0H29.3V70.0ZM27.700000000000003 44.2V24.799999999999997H52.7V44.2ZM118.85000000000001 71.6Q110.30000000000001 71.6 103.05000000000001 68.9Q95.80000000000001 66.2 90.5 61.25Q85.2 56.3 82.25 49.60285714285714Q79.30000000000001 42.90571428571428 79.30000000000001 34.95285714285714Q79.30000000000001 27.0 82.25033112582781 20.37142857142857Q85.20066225165563 13.74285714285714 90.50033112582781 8.771428571428569Q95.80000000000001 3.799999999999997 103.04278846153846 1.0999999999999943Q110.28557692307693 -1.6000000000000085 118.80000000000001 -1.6000000000000085Q127.4 -1.6000000000000085 134.60000000000002 1.0999999999999943Q141.8 3.799999999999997 147.0996688741722 8.771428571428569Q152.39933774834438 13.74285714285714 155.3496688741722 20.37142857142857Q158.3 27.0 158.3 34.95285714285714Q158.3 42.90571428571428 155.35000000000002 49.60285714285714Q152.4 56.3 147.10000000000002 61.25Q141.8 66.2 134.60000000000002 68.9Q127.4 71.6 118.85000000000001 71.6ZM118.79552238805971 52.5Q122.10000000000001 52.5 124.95000000000002 51.3Q127.80000000000001 50.099999999999994 129.95000000000002 47.849999999999994Q132.10000000000002 45.599999999999994 133.3 42.349999999999994Q134.5 39.099999999999994 134.5 35.0Q134.5 30.9 133.3 27.65Q132.10000000000002 24.4 129.95000000000002 22.15Q127.80000000000001 19.9 124.9544776119403 18.7Q122.1089552238806 17.5 118.80447761194031 17.5Q115.5 17.5 112.65 18.7Q109.80000000000001 19.9 107.65 22.15Q105.5 24.4 104.30000000000001 27.65Q103.10000000000001 30.9 103.10000000000001 35.0Q103.10000000000001 39.099999999999994 104.30000000000001 42.349999999999994Q105.5 45.599999999999994 107.65 47.849999999999994Q109.80000000000001 50.099999999999994 112.64552238805972 51.3Q115.49104477611942 52.5 118.79552238805971 52.5ZM199.65000000000003 71.6Q191.10000000000002 71.6 183.85000000000002 68.9Q176.60000000000002 66.2 171.3 61.25Q166.00000000000003 56.3 163.05 49.60285714285714Q160.10000000000002 42.90571428571428 160.10000000000002 34.95285714285714Q160.10000000000002 27.0 163.05033112582782 20.37142857142857Q166.00066225165565 13.74285714285714 171.30033112582782 8.771428571428569Q176.60000000000002 3.799999999999997 183.84278846153848 1.0999999999999943Q191.08557692307693 -1.6000000000000085 199.60000000000002 -1.6000000000000085Q208.20000000000002 -1.6000000000000085 215.40000000000003 1.0999999999999943Q222.60000000000002 3.799999999999997 227.89966887417222 8.771428571428569Q233.1993377483444 13.74285714285714 236.14966887417222 20.37142857142857Q239.10000000000002 27.0 239.10000000000002 34.95285714285714Q239.10000000000002 42.90571428571428 236.15000000000003 49.60285714285714Q233.20000000000002 56.3 227.90000000000003 61.25Q222.60000000000002 66.2 215.40000000000003 68.9Q208.20000000000002 71.6 199.65000000000003 71.6ZM199.59552238805972 52.5Q202.90000000000003 52.5 205.75000000000003 51.3Q208.60000000000002 50.099999999999994 210.75000000000003 47.849999999999994Q212.90000000000003 45.599999999999994 214.10000000000002 42.349999999999994Q215.3 39.099999999999994 215.3 35.0Q215.3 30.9 214.10000000000002 27.65Q212.90000000000003 24.4 210.75000000000003 22.15Q208.60000000000002 19.9 205.75447761194033 18.7Q202.9089552238806 17.5 199.60447761194033 17.5Q196.3 17.5 193.45000000000002 18.7Q190.60000000000002 19.9 188.45000000000002 22.15Q186.3 24.4 185.10000000000002 27.65Q183.90000000000003 30.9 183.90000000000003 35.0Q183.90000000000003 39.099999999999994 185.10000000000002 42.349999999999994Q186.3 45.599999999999994 188.45000000000002 47.849999999999994Q190.60000000000002 50.099999999999994 193.44552238805971 51.3Q196.29104477611943 52.5 199.59552238805972 52.5ZM264.8 55.0 263.5 29.099999999999994 289.90000000000003 0.0H315.6L286.0 32.6L272.90000000000003 46.0ZM243.70000000000002 70.0V0.0H266.90000000000003V70.0ZM289.70000000000005 70.0 269.1 42.8 284.40000000000003 26.599999999999994 317.0 70.0Z"/><path d="M52.250000000000014 160.0V90.0H75.85000000000001V141.7H107.45000000000002V160.0Z"/><path d="M201.45000000000002 160.0V90.0H238.85000000000002Q253.35000000000002 90.0 260.25 95.15Q267.15000000000003 100.3 267.15000000000003 108.3Q267.15000000000003 113.6 264.20000000000005 117.75Q261.25 121.9 255.65000000000003 124.3Q250.05000000000004 126.69999999999999 241.85000000000002 126.69999999999999L243.85000000000002 121.3Q252.05000000000004 121.3 258.00000000000006 123.6Q263.95000000000005 125.9 267.20000000000005 130.25Q270.45000000000005 134.6 270.45000000000005 140.7Q270.45000000000005 149.8 262.90000000000003 154.9Q255.35000000000002 160.0 240.85000000000002 160.0ZM224.65000000000003 143.5H238.85000000000002Q242.75000000000003 143.5 244.70000000000005 142.1Q246.65000000000003 140.7 246.65000000000003 138.0Q246.65000000000003 135.3 244.70000000000005 133.9Q242.75000000000003 132.5 238.85000000000002 132.5H223.05000000000004V116.9H235.65000000000003Q239.65000000000003 116.9 241.50000000000003 115.55Q243.35000000000002 114.19999999999999 243.35000000000002 111.69999999999999Q243.35000000000002 109.1 241.50000000000003 107.8Q239.65000000000003 106.5 235.65000000000003 106.5H224.65000000000003Z"/></g>
-      <g clip-path="url(#hl-flask)">
+        </defs>
+        <g clip-path="url(#hl-flask)">
         <rect class="hl-liquid" x="70.5" y="125.0" width="168.0" height="64.0" fill="url(#hl-gold)"/>
         <g class="hl-bubbles" fill="#0B0B0C" fill-opacity=".45">
           <circle cx="141.5" cy="147.0" r="4.2"/><circle cx="165.5" cy="137.0" r="3.1"/><circle cx="154.5" cy="126.0" r="2.3"/>
         </g>
       </g>
-      <g class="hl-glass" fill="none" stroke="#F5F5F2" stroke-width="10" stroke-linejoin="round" stroke-linecap="round"><path d="M143.5,96.0 L165.5,96.0 L165.5,111.0 L194.5,153.0 Q196.5,160.0 187.5,160.0 L121.5,160.0 Q112.5,160.0 114.5,153.0 L143.5,111.0 Z"/><path d="M136.5,91.0 L172.5,91.0"/></g>
-    </svg>
+        <g class="hl-glass" fill="none" stroke="#F5F5F2" stroke-width="10" stroke-linejoin="round" stroke-linecap="round"><path d="M143.5,96.0 L165.5,96.0 L165.5,111.0 L194.5,153.0 Q196.5,160.0 187.5,160.0 L121.5,160.0 Q112.5,160.0 114.5,153.0 L143.5,111.0 Z"/><path d="M136.5,91.0 L172.5,91.0"/></g>
+        </svg>
+      </span>
+      <span class="brand-word" aria-hidden="true">Hook<strong>Lab</strong></span>
+    </a>
     <div class="label">HACKSTAGE 2026 · <b>CONTENT &amp; PRODUCTION</b></div>
   </header>
   <nav class="app-tabs" aria-label="Navigare Hooklab">
@@ -212,9 +246,9 @@ section { margin-top: 56px; }
   </aside>
 
   <div class="hero">
-    <div class="label">00 · HOOKLAB</div>
-    <h1 class="display"><span>GĂSEȘTE MOMENTUL.</span><span class="dim">FĂ CAMPANIA.</span></h1>
-    <p>Alte aplicații editează video. Noi analizăm piesa: cele 3 momente care merită promovate, explicate, și clipurile gata de postat.</p>
+    <canvas class="hero-waves" id="heroWaves" aria-hidden="true"></canvas>
+    <h1 class="display"><span class="hero-line">Găsește <span class="hero-keyword">momentul.</span></span><span class="dim">Fă campania.</span></h1>
+    <p>Găsește momentele din piesă și generează clipuri gata de postat.</p>
     <div class="label demo-tag" id="demoTag" hidden>REZULTAT GENERAT ANTERIOR</div>
   </div>
 
@@ -362,12 +396,45 @@ section { margin-top: 56px; }
   function num(x) { return (Math.round((Number(x) || 0) * 10) / 10).toFixed(1); }
   function el(html) { var t = document.createElement("template"); t.innerHTML = html.trim(); return t.content.firstChild; }
 
+  // Liniile din interfața final urmăresc progresul generării.
+  var waveCanvas = $("heroWaves"), waveContext = waveCanvas.getContext("2d");
+  var waveProgress = 0;
+  function drawHeroWaves() {
+    if (!waveContext || !waveCanvas.clientWidth) return;
+    var width = waveCanvas.clientWidth, height = waveCanvas.clientHeight;
+    var scale = Math.min(window.devicePixelRatio || 1, 2);
+    waveCanvas.width = width * scale;
+    waveCanvas.height = height * scale;
+    waveContext.setTransform(scale, 0, 0, scale, 0, 0);
+    var gradient = waveContext.createLinearGradient(0, 0, width, 0);
+    gradient.addColorStop(0, "transparent");
+    gradient.addColorStop(.24, "#a6946733");
+    gradient.addColorStop(.63, "#c9b78a55");
+    gradient.addColorStop(1, "#a6946708");
+    waveContext.strokeStyle = gradient;
+    for (var line = 0; line < 22; line++) {
+      waveContext.beginPath();
+      for (var x = 0; x <= width + 8; x += 8) {
+        var phase = x / width * 6 + line / 8 + waveProgress / 40;
+        var y = height * (.15 + line * .033) + Math.sin(phase) * 15 + Math.cos(phase * 1.7) * 6;
+        if (x === 0) waveContext.moveTo(x, y); else waveContext.lineTo(x, y);
+      }
+      waveContext.stroke();
+    }
+  }
+  new ResizeObserver(drawHeroWaves).observe(waveCanvas);
+
   // ---------- logo: eprubeta se umple cu progresul ----------
   var liquid = document.querySelector("#logo .hl-liquid");
   function setLiquid(p, running) {
     if (p == null) liquid.setAttribute("y", "125");
     else liquid.setAttribute("y", (160 - Math.max(0, Math.min(100, p)) / 100 * 49).toFixed(1));
     $("app").classList.toggle("running", !!running && !reduced);
+    var nextWaveProgress = reduced ? 0 : Number(p) || 0;
+    if (waveProgress !== nextWaveProgress) {
+      waveProgress = nextWaveProgress;
+      drawHeroWaves();
+    }
   }
 
   // ---------- formularul ----------
