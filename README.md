@@ -331,14 +331,31 @@ Aplicația se deschide în browser la `http://localhost:8000`.
 
 Serverul FastAPI servește buildul Vite din `web-app/dist/` la `/` și `/web-app/`. Formularul și previzualizările sunt în `web-app/src/components/generation.jsx`, editorul de versuri și decuparea în `lyrics.jsx`, iar Istoricul și chatul Claude în `history.jsx`. React lucrează direct cu API-ul FastAPI. Buildul folosește Vite, Tailwind CSS v4, Motion și componente shadcn/ui.
 
-Pe Gaming, buildul compilat vine odată cu `git pull --ff-only origin main`. Repornește Uvicorn și deschide `http://localhost:8000/`. Node și pnpm sunt necesare pentru dezvoltare frontend. Pentru modificări, folosește Node 22.12+ și pnpm, apoi din rădăcina repository-ului:
+### Instalare și actualizare pe Gaming
+
+Din rădăcina HookLab, după ce oprești serverul anterior:
+
+```powershell
+git fetch origin
+git pull --ff-only origin main
+.\scripts\setup-gaming.ps1
+.\.gaming-venv\Scripts\python.exe -m uvicorn app.server:app --port 8000
+```
+
+Scriptul folosește Python 3.11 și creează `.gaming-venv` dacă lipsește. Instalează pachetele din `requirements.txt`, rulează `pip check` și verifică FFmpeg, FFprobe, importurile Python și fișierele JavaScript/CSS din build. Dacă ai deja un mediu virtual funcțional, poți indica interpreterul lui cu `-PythonExe`. Folosește același interpreter și pentru Uvicorn. Pentru o verificare fără reinstalare folosește `-CheckOnly`, iar pentru o inferență Whisper reală adaugă `-WhisperProbe`.
+
+Pentru GPU verifică driverul NVIDIA și bibliotecile CUDA/cuDNN compatibile cu CTranslate2. Dacă folosești PyTorch CUDA pentru detectarea plăcii, scriptul acceptă un index verificat prin `-TorchIndex`. Alege-l în funcție de driver și de instrucțiunile PyTorch. Instalarea standard păstrează Demucs opțional.
+
+Deschide `http://localhost:8000/`. Buildul este deja în Git și vine la pull. În interfață, verifică butonul **Notificări**, titlul animat și, după generare, comutarea **Carusel / Grilă** din cardul unui hook. Caruselul răspunde la săgeți, la apăsarea cardului lateral și la glisare pe mobil. Previzualizarea se încarcă la cerere. Animațiile sunt reduse când sistemul sau browserul cere mișcare redusă.
+
+Pentru dezvoltare frontend, folosește versiunea Node declarată în `web-app/package.json` și pnpm. Instalează versiunile din lockfile:
 
 ```powershell
 pnpm --dir web-app install --frozen-lockfile
 pnpm --dir web-app build
 ```
 
-Pentru dezvoltare cu actualizare automată, pornește FastAPI pe portul 8000 și rulează `pnpm --dir web-app dev`. Deschide adresa `/web-app/` afișată de Vite. Atunci când schimbi frontendul, construiește din nou buildul și include `web-app/dist/` în commit.
+Buildul folosește Vite 8, React, Tailwind CSS v4, shadcn/ui, Motion, Lucide și simplex-noise. Pentru dezvoltare cu actualizare automată, pornește FastAPI pe portul 8000 și rulează `pnpm --dir web-app dev`. Deschide adresa `/web-app/` afișată de Vite. Include `web-app/dist/` în commit după actualizări frontend.
 
 **Stabilitate și verificare după restart.** Înainte de demo, descarcă modelul Whisper și testează cu `HF_HUB_OFFLINE=1` și `HOOKLAB_PRELOAD=1`. Whisper încearcă întâi modelul local. Serverul rulează cu un singur worker Uvicorn și acceptă un job de generare la un moment dat. La pornire, marchează drept întrerupte joburile rămase în lucru și păstrează exporturile deja finalizate. Limita unei piese este de 10 minute. FFprobe are limită de 30 s, randarea FFmpeg de 180 s, iar Demucs de 300 s per încercare.
 

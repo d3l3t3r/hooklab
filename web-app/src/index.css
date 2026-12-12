@@ -174,3 +174,24 @@ details summary { cursor:pointer; margin:.6rem 0; color:var(--gold2); }
 @media(prefers-reduced-motion:reduce) {
   *,*::before,*::after { animation-duration:.001ms!important;transition-duration:.001ms!important;scroll-behavior:auto!important; }
 }
+
+.header-tools { display:flex; align-items:center; gap:16px; }
+.activity { position:relative; }
+.icon-btn { min-width:36px; padding:7px; }
+.icon-btn[aria-pressed="true"],.activity-panel [aria-pressed="true"] { border-color:var(--gold2); color:var(--gold2); }
+.activity-bell { position:relative; min-width:40px; min-height:40px; background:var(--card); }
+.activity-count { position:absolute; top:-5px; right:-5px; min-width:18px; padding:2px 4px; background:var(--gold2); color:#191919; border-radius:999px; font-size:10px; }
+.activity-panel { position:absolute; z-index:60; right:0; top:calc(100% + 8px); width:min(360px,calc(100vw - 32px)); box-shadow:0 12px 40px #0009; }
+.activity-items { margin-top:.6rem; max-height:320px; overflow:auto; }
+.activity-items li { padding:.65rem 0; border-top:1px solid var(--line); }
+.activity-items p { margin:.25rem 0; }
+.clip-gallery { margin:16px 0; }
+.gallery-toolbar { display:flex; justify-content:space-between; align-items:center; gap:10px; margin-bottom:10px; }
+.clip-carousel { position:relative; min-height:320px; overflow:hidden; perspective:1200px; isolation:isolate; touch-action:pan-y; }
+.clip-slide { position:absolute; top:0; left:50%; translate:-50% 0; width:min(260px,65%); }
+.clip-slide-target { position:absolute; z-index:3; inset:0; cursor:pointer; border-radius:14px; }
+.carousel-controls { display:flex; align-items:center; justify-content:center; gap:10px; margin-top:10px; }
+.carousel-dots { display:flex; align-items:center; justify-content:center; flex-wrap:wrap; gap:4px; }
+.carousel-dot { display:grid; place-items:center; min-width:20px; min-height:32px; }
+.carousel-dot::before { content:""; width:6px; height:6px; border-radius:999px; background:var(--muted); transition:width .25s,background .25s; }
+.carousel-dot[aria-pressed="true"]::before { width:20px; background:var(--gold2); }

@@ -97,7 +97,7 @@ export function UploadForm({ busy, onSubmit, mode }) {
   </section>
 }
 
-export function ClipPreview({ clip, job, editable, revise }) {
+export function ClipPreview({ clip, job, editable, revise, active = true }) {
   const [error, setError] = useState("")
   const [working, setWorking] = useState(false)
   const [copied, setCopied] = useState(false)
@@ -109,6 +109,7 @@ export function ClipPreview({ clip, job, editable, revise }) {
   const url = fileUrl(clip.file)
   const [readyUrl, setReadyUrl] = useState("")
   const [previewUrl, setPreviewUrl] = useState("")
+  useEffect(() => { if (!active) setPreviewUrl("") }, [active])
   const name = templateNamesForClip(clip)
   async function act(path, method, data) {
     setWorking(true); setError("")
@@ -127,7 +128,7 @@ export function ClipPreview({ clip, job, editable, revise }) {
   return <article className="clip">
     <div className="clip-frame">
       <span className="clip-badge">{name}</span>
-      {clip.status === "ok" && url ? previewUrl === url ? <>
+      {clip.status === "ok" && url ? active && previewUrl === url ? <>
         <video key={url} src={url} controls playsInline autoPlay preload="metadata" aria-label={name}
           onLoadedMetadata={() => setReadyUrl(url)} onError={() => { setReadyUrl(url); setError("Previzualizarea nu a putut fi redată.") }} />
         {readyUrl !== url && <span className="clip-placeholder loading" role="status">Se încarcă previzualizarea…</span>}

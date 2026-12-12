@@ -3,7 +3,10 @@ import { createRoot } from "react-dom/client"
 import { AnimatePresence, motion, useReducedMotion } from "motion/react"
 import { jobUrl, pageUrl, request, statusNames, time } from "./api"
 import { Button } from "./components/ui/button"
-import { ClipPreview, UploadForm } from "./components/generation"
+import { UploadForm } from "./components/generation"
+import { ClipGallery } from "./components/clip-gallery"
+import { Activity } from "./components/activity"
+import { createNoise2D } from "simplex-noise"
 import { LyricsEditor, usePlayback } from "./components/lyrics"
 import { HistoryView } from "./components/history"
 import "./index.css"
@@ -62,6 +65,7 @@ function HeroWaves({ progress }) {
     const context = canvas.getContext("2d")
     if (!context) return
     let frame
+    const noise = createNoise2D()
     let latest = 0
     let visible = false
     function draw(now=0) {
@@ -80,7 +84,8 @@ function HeroWaves({ progress }) {
         context.beginPath()
         for(let x=0;x<=width+8;x+=8){
           const phase=x/width*6+line/8+(reduced?0:now/1800)+value.current/40
-          const y=height*(.15+line*.033)+Math.sin(phase)*15+Math.cos(phase*1.7)*6
+          const wave=noise(x*.002+line*.075,(reduced ? 0 : now/4200)+line*.09)
+          const y=height*(.15+line*.033)+wave*22+Math.sin(phase)*6
           if(x===0)context.moveTo(x,y);else context.lineTo(x,y)
         }
         context.stroke()
@@ -146,7 +151,7 @@ function HookCard({ hook,index,job,clips,playback,editable,revise }) {
       </div>)}</div>
       <button className="btn primary" disabled={!job.song} type="button"
         onClick={()=>playback.play("hook-"+index,hook,true)}>{playback.active==="hook-"+index?"■ Oprește":"▶ Ascultă momentul"}</button>
-      {clips.length>0 && <div className="clips">{clips.map(clip=><ClipPreview key={clip.id} clip={clip} job={job} editable={editable} revise={revise} />)}</div>}
+      {clips.length>0 && <ClipGallery clips={clips} job={job} editable={editable} revise={revise} />}
       {hook.lyrics_status==="error" && <p className="warning">Transcrierea acestui moment a eșuat.</p>}
       <LyricsEditor item={hook} hookIndex={index} job={job} playback={playback} editable={editable} revise={revise} />
     </div>
@@ -287,7 +292,9 @@ function App(){
     <main className="wrap" inert={intro && !reduced ? true : undefined}>
       <header className="top"><a className="brand" href={pageUrl()} aria-label="HookLab">
         <img src="/brand/hooklab-final.png" width="52" height="52" alt="" /><span>Hook<strong>Lab</strong></span>
-      </a><span className="label event-label">Hackstage 2026 · Content &amp; Production</span></header>
+      </a><div className="header-tools"><span className="label event-label">Hackstage 2026 · Content &amp; Production</span>
+        <Activity job={mode==="live"?job:null} error={mode==="live"?error:""}/>
+      </div></header>
       <nav className="app-tabs" aria-label="Navigare HookLab">
         <a className="btn" id="homeTab" aria-current={!historyView?"page":undefined} href={pageUrl()}>Generează</a>
         <a className="btn" id="historyTab" aria-current={historyView?"page":undefined} href={pageUrl("?view=history")}>Istoric</a>
