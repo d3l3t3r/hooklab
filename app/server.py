@@ -31,6 +31,7 @@ from pydantic import BaseModel, Field, FiniteFloat
 from starlette.background import BackgroundTask
 
 from app import pipeline
+from app.subtitles import clip_review, unresolved_review
 
 ROOT = pipeline.ROOT
 os.chdir(ROOT)                      # modulele și ffmpeg lucrează cu căi relative la proiect
@@ -245,6 +246,11 @@ class HookEdit(BaseModel):
     words: list[TimedWord] = Field(max_length=250)
 
 
+class SectionEdit(BaseModel):
+    label: str = Field(min_length=1, max_length=80)
+    words: Optional[list[TimedWord]] = Field(default=None, max_length=1500)
+
+
 class ClipSelection(BaseModel):
     keep: bool
 
@@ -287,7 +293,72 @@ def _regenerate(job_id, original, edited, targets, render_clip):
         _RUN_LOCK.release()
 
 
-def _queue_revision(job_id, hook_index=None, edit=None, clip_id=None):
+def _validated_words(payload, start, end, precision):
+    words = [{"word": w.word.strip(), "start": round(w.start, precision), "end": round(w.end, precision)}
+             for w in payload]
+    if any(not w["word"] or not start <= w["start"] < w["end"] <= end for w in words):
+        raise HTTPException(400, "Fiecare cuvânt trebuie să aibă timpi valizi în intervalul ales.")
+    return sorted(words, key=lambda w: w["start"])
+
+
+def _edit_section(job, section_id, edit, templates):
+    section = next((s for s in job.get("lyrics_sections", []) if s["id"] == section_id), None)
+    if section is None:
+        raise HTTPException(404, "Secțiunea nu există.")
+    label = edit.label.strip()
+    if not label:
+        raise HTTPException(400, "Introdu numele secțiunii.")
+    start, end = section["start"], section["end"]
+    words = _validated_words(edit.words, start, end, 3) if edit.words is not None else section["words"]
+    changed_words = words != section["words"]
+    if "automatic" not in section and (label != section["label"] or changed_words):
+        section["automatic"] = {key: section[key] for key in ("label", "words", "review", "estimated")}
+    if label != section["label"]:
+        section["estimated"] = False
+    section["label"] = label
+    automatic = section.get("automatic")
+    restoring = automatic and label == automatic["label"] and words == automatic["words"]
+    if restoring:
+        section["estimated"] = automatic["estimated"]
+    if not changed_words:
+        return []
+    section["words"] = words
+    section["review"] = (automatic["review"] if restoring
+                         else unresolved_review(section.get("review", []), words))
+
+    targets = []
+    for index, hook in enumerate(job["hooks"]):
+        left, right = hook["start"], hook["end"]
+        if end <= left or start >= right:
+            continue
+        existing = hook.get("words", [])
+        replacement = [w for w in existing if w["end"] <= start or w["start"] >= end]
+        replacement.extend(w for w in words if left <= w["start"] and w["end"] <= right)
+        replacement.sort(key=lambda word: word["start"])
+        if replacement == existing:
+            continue
+        if "automatic" not in hook:
+            hook["automatic"] = {key: hook.get(key) for key in ("start", "end", "words")}
+        old_review = hook.get("lyrics_review", [])
+        review = (clip_review(old_review, left, min(right, start))
+                  + clip_review(section["review"], left, right)
+                  + clip_review(old_review, max(left, end), right))
+        hook.update(words=replacement, has_vocals=bool(replacement), lyrics_review=review,
+                    lyrics_status="needs_review" if review else "manual")
+        for clip in job["clips"]:
+            if clip["hook_index"] != index or clip["status"] != "ok":
+                continue
+            style = clip["template"]
+            if clip.get("requested_template", style) == "karaoke":
+                updated_style = "karaoke" if replacement else "pov"
+                if updated_style in templates:
+                    clip["template"] = updated_style
+            if clip["template"] != style or style in ("karaoke", "beatcut"):
+                targets.append(clip)
+    return targets
+
+
+def _queue_revision(job_id, hook_index=None, edit=None, clip_id=None, section_id=None, section_edit=None):
     if not JOB_ID_RE.fullmatch(job_id):
         raise HTTPException(404, "Jobul nu există.")
     if not _RUN_LOCK.acquire(blocking=False):
@@ -303,7 +374,9 @@ def _queue_revision(job_id, hook_index=None, edit=None, clip_id=None):
         from app import render
 
         edited = deepcopy(original)
-        if edit is None:
+        if section_edit is not None:
+            targets = _edit_section(edited, section_id, section_edit, render.TEMPLATES)
+        elif edit is None:
             targets = [clip for clip in edited["clips"] if clip["id"] == clip_id]
             if not targets:
                 raise HTTPException(404, "Clipul nu există.")
@@ -314,14 +387,11 @@ def _queue_revision(job_id, hook_index=None, edit=None, clip_id=None):
             length = round(end - start, 2)
             if not (0 <= start < end <= edited["duration"] and 8 <= length <= 20):
                 raise HTTPException(400, "Alege un interval de 8–20 s în interiorul piesei.")
-            words = [{"word": w.word.strip(), "start": round(w.start, 2), "end": round(w.end, 2)}
-                     for w in edit.words]
-            if any(not w["word"] or not start <= w["start"] < w["end"] <= end for w in words):
-                raise HTTPException(400, "Fiecare cuvânt trebuie să aibă timpi valizi în intervalul ales.")
+            words = _validated_words(edit.words, start, end, 2)
             hook = edited["hooks"][hook_index]
             if "automatic" not in hook:
                 hook["automatic"] = {key: hook.get(key) for key in ("start", "end", "words")}
-            hook.update(start=start, end=end, duration=length, words=sorted(words, key=lambda w: w["start"]),
+            hook.update(start=start, end=end, duration=length, words=words,
                         has_vocals=bool(words), lyrics_status="manual", lyrics_review=[])
             targets = [clip for clip in edited["clips"] if clip["hook_index"] == hook_index]
             if any(c.get("source") != "stock" for c in targets):
@@ -338,9 +408,9 @@ def _queue_revision(job_id, hook_index=None, edit=None, clip_id=None):
                 for clip in targets:
                     clip["id"] = f'manual_{hook_index}_{clip["source"]}_{clip["template"]}'
         if not targets:
-            if edit is None:
+            if edit is None and section_edit is None:
                 raise HTTPException(404, "Clipul nu există.")
-            edited["revision"] = {"status": "ok", "message": "Modificările au fost salvate. Momentul nu are clipuri de regenerat."}
+            edited["revision"] = {"status": "ok", "message": "Modificările au fost salvate."}
             pipeline.write_job(job_id, edited)
             return edited["revision"]
         for clip in targets:
@@ -364,6 +434,11 @@ def _queue_revision(job_id, hook_index=None, edit=None, clip_id=None):
 @app.patch("/jobs/{job_id}/hooks/{hook_index}")
 def edit_hook(job_id: str, hook_index: int, edit: HookEdit):
     return _queue_revision(job_id, hook_index=hook_index, edit=edit)
+
+
+@app.patch("/jobs/{job_id}/sections/{section_id}")
+def edit_song_section(job_id: str, section_id: str, edit: SectionEdit):
+    return _queue_revision(job_id, section_id=section_id, section_edit=edit)
 
 
 @app.post("/jobs/{job_id}/clips/{clip_id}/retry")

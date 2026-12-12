@@ -361,9 +361,8 @@ def _plan_clips(job_id, hooks, templates, captions, pov_texts, vibe,
     caption_n = 0
     for hook in hooks:
         matches = _match_backgrounds(hook, pool, catalog, credits)
-        for tpl in DEFAULT_TEMPLATES:
-            if tpl == "karaoke" and not hook.get("has_vocals"):
-                tpl = "pov"
+        for requested in DEFAULT_TEMPLATES:
+            tpl = "pov" if requested == "karaoke" and not hook.get("has_vocals") else requested
             if tpl not in templates:
                 continue
             pov_text = None
@@ -388,6 +387,7 @@ def _plan_clips(job_id, hooks, templates, captions, pov_texts, vibe,
                 cid = f"clip_{len(clips) + 1:02d}"
                 clips.append({
                     "id": cid, "hook_index": hook["index"], "template": tpl, "source": source,
+                    "requested_template": requested,
                     "file": f"outputs/{job_id}/{cid}.mp4",
                     "credits": f"outputs/{job_id}/{cid}_credits.txt",
                     "caption": caption, "pov_text": pov_text, "score": hook.get("score"),
@@ -449,7 +449,7 @@ def _step_hooks(job, fake):
 
 
 def _step_lyrics(job, fake):
-    job.update(step="lyrics", percent=15, text="Se transcriu versurile hook-urilor")
+    job.update(step="lyrics", percent=15, text="Se transcrie piesa completă…")
     d = job.snapshot()
     hooks = d["hooks"]
     out_dir = "outputs/%s" % job.id
@@ -458,6 +458,7 @@ def _step_lyrics(job, fake):
 
     get_words = _function(job, "lyrics", "get_words")
     review_by_hook = []
+    sections = []
     transcription_error = False
     if get_words:
         try:
@@ -465,6 +466,7 @@ def _step_lyrics(job, fake):
             language = res.get("language")
             words_by_hook = res["words_by_hook"]
             review_by_hook = res.get("review_by_hook", [])
+            sections = res.get("sections", [])
         except Exception:
             _log(job.id, traceback.format_exc())
             transcription_error = True
@@ -523,6 +525,7 @@ def _step_lyrics(job, fake):
 
     def f(x):
         x["hooks"] = new_hooks
+        x["lyrics_sections"] = sections
     job.update(f, percent=40, text="Versurile sunt gata")
 
 

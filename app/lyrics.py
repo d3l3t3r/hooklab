@@ -1,4 +1,4 @@
-"""Versurile piesei: transcrierea hook-urilor cu faster-whisper."""
+"""Transcrierea piesei și a versurilor temporizate pentru hook-uri."""
 
 import difflib
 import glob
@@ -7,12 +7,14 @@ import os
 import subprocess
 import sys
 import unicodedata
+from app.subtitles import clip_review, estimate_sections
 
 SAMPLE_RATE = 16000
 PAD_BEFORE = 4.0
 PAD_AFTER = 2.0
 MIN_PROB = 0.3
 MIN_MATCH = 0.4  # sub acest scor, bucata din versuri nu se folosește
+TRANSCRIPT_VERSION = 3
 
 _model = None
 
@@ -73,29 +75,22 @@ def _apply_lyrics(words, lyric_orig, lyric_norm):
         return words
     heard = [_norm(w["word"]) for w in words]
 
-    best_ratio, best_start, best_len = 0.0, 0, 0
-    win = min(n, len(lyric_norm))
-    for i in range(0, len(lyric_norm) - win + 1):
-        ratio = difflib.SequenceMatcher(None, lyric_norm[i:i + win], heard, autojunk=False).ratio()
-        if ratio > best_ratio:
-            best_ratio, best_start, best_len = ratio, i, win
-    if best_ratio < MIN_MATCH:
+    sm = difflib.SequenceMatcher(None, lyric_norm, heard, autojunk=False)
+    if sm.ratio() < MIN_MATCH:
         return words
 
-    seg_norm = lyric_norm[best_start:best_start + best_len]
-    seg_orig = lyric_orig[best_start:best_start + best_len]
     out = [dict(w) for w in words]
-    sm = difflib.SequenceMatcher(None, seg_norm, heard, autojunk=False)
     for tag, a0, a1, b0, b1 in sm.get_opcodes():
         if tag in ("equal", "replace") and (a1 - a0) == (b1 - b0):
             for k in range(a1 - a0):
-                out[b0 + k]["word"] = seg_orig[a0 + k]
+                out[b0 + k]["word"] = lyric_orig[a0 + k]
     return out
 
 
 def _read_lyrics(path):
     with open(path, encoding="utf-8") as f:
-        tokens = f.read().split()
+        lines = (line.strip() for line in f)
+        tokens = [token for line in lines if not (line.startswith("[") and line.endswith("]")) for token in line.split()]
     orig, norm = [], []
     for t in tokens:
         nt = _norm(t)
@@ -107,6 +102,30 @@ def _read_lyrics(path):
 
 # ---------------------------------------------------------------- Transcrierea
 
+def _timed_segments(segments, start, end):
+    words = []
+    review = []
+    for segment in segments:
+        for word in segment.words or []:
+            text = word.word.strip()
+            left = round(max(start, word.start + start), 3)
+            right = min(end, round(word.end + start, 3))
+            if not text or right <= left:
+                continue
+            if word.probability is None or word.probability < MIN_PROB:
+                if review and left <= review[-1]["end"] + 0.3:
+                    review[-1]["end"] = max(review[-1]["end"], right)
+                else:
+                    review.append({"start": left, "end": right})
+            else:
+                words.append({"word": text, "start": left, "end": right})
+    return words, review
+
+
+def _enough_words(words, hook):
+    return sum(hook["start"] <= w["start"] and w["end"] <= hook["end"] for w in words) >= 4
+
+
 def get_words(mp3_path, out_dir, hooks, language="auto", lyrics_txt=None):
     os.makedirs(out_dir, exist_ok=True)
     cache = os.path.join(out_dir, "words.json")
@@ -116,7 +135,8 @@ def get_words(mp3_path, out_dir, hooks, language="auto", lyrics_txt=None):
         try:
             with open(cache, encoding="utf-8") as f:
                 data = json.load(f)
-            if (len(data.get("words_by_hook", [])) == len(hooks)
+            if (data.get("transcript_version") == TRANSCRIPT_VERSION
+                    and len(data.get("words_by_hook", [])) == len(hooks)
                     and len(data.get("review_by_hook", [])) == len(hooks)):
                 return data
         except (OSError, ValueError):
@@ -133,56 +153,49 @@ def get_words(mp3_path, out_dir, hooks, language="auto", lyrics_txt=None):
 
     # 2. audio-ul se încarcă o singură dată
     audio = decode_audio(audio_path, sampling_rate=SAMPLE_RATE)
-    total = len(audio) / SAMPLE_RATE
+    total = round(len(audio) / SAMPLE_RATE, 3)
 
     model = load_model()
     lang = None if language in (None, "", "auto") else language
     lyric_orig, lyric_norm = _read_lyrics(lyrics_txt) if lyrics_txt else ([], [])
 
-    words_by_hook = []
-    review_by_hook = []
-    for hook in hooks:
-        t0 = max(0.0, hook["start"] - PAD_BEFORE)
-        t1 = min(total, hook["end"] + PAD_AFTER)
-        chunk = audio[int(t0 * SAMPLE_RATE):int(t1 * SAMPLE_RATE)]
-        if len(chunk) < SAMPLE_RATE // 2:
-            words_by_hook.append([])
-            review_by_hook.append([])
+    segments, info = model.transcribe(audio, language=lang, word_timestamps=True,
+                                      vad_filter=True, condition_on_previous_text=False)
+    words, review = _timed_segments(segments, 0.0, total)
+    lang = lang or info.language
+    windows = [(max(0.0, h["start"] - PAD_BEFORE), min(total, h["end"] + PAD_AFTER)) for h in hooks]
+    for hook, (left, right) in zip(hooks, windows):
+        if _enough_words(words, hook):
             continue
+        segments, _ = model.transcribe(audio[int(left * SAMPLE_RATE):int(right * SAMPLE_RATE)],
+                                       language=lang, word_timestamps=True, vad_filter=True)
+        local_words, local_review = _timed_segments(segments, left, right)
+        if _enough_words(local_words, hook):
+            start, end = hook["start"], hook["end"]
+            words = [w for w in words if w["end"] <= start or w["start"] >= end]
+            words.extend(w for w in local_words if w["start"] < end and w["end"] > start)
+            review = (clip_review(review, 0.0, start) + clip_review(local_review, start, end)
+                      + clip_review(review, end, total))
 
-        # 3. transcrierea; la "auto" limba se fixează după primul hook
-        segments, info = model.transcribe(
-            chunk, language=lang, word_timestamps=True, vad_filter=True
-        )
-        if lang is None:
-            lang = info.language
-
-        words = []
-        review = []
-        for seg in segments:
-            for w in seg.words or []:
-                text = w.word.strip()
-                start, end = round(w.start + t0, 3), round(w.end + t0, 3)
-                if not text or start < t0 or end > t1 + 1e-3 or end <= start:
-                    continue
-                if w.probability is None or w.probability < MIN_PROB:
-                    if review and start <= review[-1]["end"] + 0.3:
-                        review[-1]["end"] = max(review[-1]["end"], end)
-                    else:
-                        review.append({"start": start, "end": end})
-                    continue
-                words.append({"word": text, "start": start, "end": end})
-
-        # 5. versurile corecte
-        if lyric_norm:
-            words = _apply_lyrics(words, lyric_orig, lyric_norm)
-        words_by_hook.append(words)
-        review_by_hook.append(review)
-
-    result = {"language": lang or "auto", "words_by_hook": words_by_hook,
-              "review_by_hook": review_by_hook}
-    with open(cache, "w", encoding="utf-8") as f:
-        json.dump(result, f, ensure_ascii=False, indent=1)
+    words.sort(key=lambda word: word["start"])
+    if lyric_norm:
+        words = _apply_lyrics(words, lyric_orig, lyric_norm)
+    result = {
+        "transcript_version": TRANSCRIPT_VERSION,
+        "language": lang or info.language or "auto",
+        "words_by_hook": [[w for w in words if w["start"] < end and w["end"] > start]
+                          for start, end in windows],
+        "review_by_hook": [clip_review(review, start, end) for start, end in windows],
+        "sections": estimate_sections(words, review, total),
+    }
+    temp = cache + ".tmp"
+    try:
+        with open(temp, "w", encoding="utf-8") as f:
+            json.dump(result, f, ensure_ascii=False, indent=1)
+        os.replace(temp, cache)
+    finally:
+        if os.path.exists(temp):
+            os.remove(temp)
     return result
 
 

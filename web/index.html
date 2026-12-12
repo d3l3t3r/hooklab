@@ -145,6 +145,14 @@ section { margin-top: 56px; }
   .lyrics-timeline time { display:inline-block; min-width:8.5rem; font-variant-numeric:tabular-nums }
   .lyrics-timeline .uncertain { border-inline-start:3px solid #e8ab57; background:#e8ab571c; padding:.3rem }
   .lyrics-timeline button:focus-visible { outline:2px solid #e8ab57; outline-offset:2px }
+  .lyrics-timeline .lyric-line { display:block; font-size:14px; line-height:1.55 }
+  .lyrics-timeline .lyric-line .btn { width:100%; border-radius:12px; white-space:normal; }
+  .lyrics-timeline .lyric-line time { margin-right:.5rem; color:#e8c980 }
+  .song-sections { display:grid; gap:12px; }
+  .song-section { border:1px solid var(--line); background:var(--card); padding:16px; border-radius:18px; }
+  .song-section h3 { margin:.25rem 0; }
+  .song-section textarea, .song-section input { background:var(--bg); color:var(--text); border:1px solid var(--line2); border-radius:8px; padding:8px; }
+  .song-section textarea { display:block; width:100%; margin:.5rem 0; font-family:var(--mono); }
 </style>
 </head>
 <body>
@@ -239,12 +247,17 @@ section { margin-top: 56px; }
 
   <!-- 03 · MOMENTELE -->
   <section id="secHooks" hidden>
-    <div class="sec-head"><div class="label">03 · <b>MOMENTELE</b> · <span id="hookCount">0</span> GĂSITE</div></div>
+    <div class="sec-head"><div class="label">03 · <b>MOMENTELE</b> · <span id="hookCount">0</span> GĂSITE</div>
+      <a id="transcriptJump" class="btn" href="#secTranscript" hidden>Versurile complete</a></div>
     <div class="hooks" id="hooks"></div>
     <div class="foot" id="foot" hidden>
       <a class="btn gold big off" id="zip" href="#">⬇ DESCARCĂ TOT · ZIP</a>
       <div class="label" id="footInfo"></div>
     </div>
+  </section>
+  <section id="secTranscript" hidden>
+    <div class="sec-head"><div class="label">04 · <b>VERSURILE COMPLETE</b></div></div>
+    <div id="songSections" class="song-sections"></div>
   </section>
 
 </div>
@@ -402,6 +415,10 @@ section { margin-top: 56px; }
     $("hooks").innerHTML = "";
     state.hookEls = {}; state.clipEls = {};
     $("secHooks").hidden = true; $("foot").hidden = true;
+    $("secTranscript").hidden = true; $("transcriptJump").hidden = true;
+    $("songSections").replaceChildren();
+    delete $("songSections").dataset.signature;
+    delete state.activeSection;
   }
 
   function render(job) {
@@ -444,6 +461,7 @@ section { margin-top: 56px; }
       $("hookCount").textContent = hooks.length;
       hooks.forEach(function (h, i) { renderHook(job, h, i); });
     }
+    renderSong(job);
 
     // ZIP + rezumat
     var clips = job.clips || [];
@@ -463,8 +481,8 @@ section { margin-top: 56px; }
     var card = state.hookEls[key];
     if (!card) {
       card = el(
-        '<article class="card hook' + (i === 0 ? "" : " closed") + '">' +
-          '<div class="hook-head" role="button" tabindex="0" aria-expanded="' + (i === 0) + '">' +
+        '<article class="card hook">' +
+          '<div class="hook-head" role="button" tabindex="0" aria-expanded="true">' +
             '<div><h3 class="display" data-f="label"></h3><div class="label" data-f="meta"></div>' +
               '<div class="label" data-f="clip-count" hidden></div></div>' +
             '<div class="score"><div class="n" data-f="score">0.0</div><span class="label">HOOK SCORE</span></div>' +
@@ -477,6 +495,8 @@ section { margin-top: 56px; }
               '<div><div class="label" data-f="co"></div><div class="bar"><i data-f="coBar"></i></div></div>' +
             "</div>" +
             '<button class="btn gold" type="button" data-f="play">▶ ASCULTĂ MOMENTUL</button>' +
+            '<div class="clips" data-f="clips"></div>' +
+            '<div class="label note" data-f="note" hidden></div>' +
             '<p class="label" data-f="lyrics-title" hidden>Versuri și timpi în piesă</p>' +
             '<ul class="lyrics-timeline" data-f="lyrics" aria-label="Versuri și timpi în piesă" hidden></ul>' +
             '<p class="label status-err" data-f="review" role="status" hidden></p>' +
@@ -489,8 +509,6 @@ section { margin-top: 56px; }
               '<button class="btn" type="button" data-edit="restore">Încarcă propunerea automată</button> ' +
               '<button class="btn gold" type="button" data-edit="save">Salvează și regenerează</button>' +
               '<div class="label status-err" role="status" data-edit="error"></div></details>' +
-            '<div class="clips" data-f="clips"></div>' +
-            '<div class="label note" data-f="note" hidden></div>' +
           "</div>" +
         "</article>"
       );
@@ -522,7 +540,7 @@ section { margin-top: 56px; }
       needs_review: "Pasajele neclare sunt marcate în lista de mai sus.",
       error: "Transcrierea a eșuat. Poți adăuga versurile manual.",
       simulated: "Versuri de probă. Verifică sau corectează înainte de export.",
-      no_vocals: "Nu sunt suficiente cuvinte detectate pentru karaoke."
+      no_vocals: "Nu sunt suficiente versuri confirmate pentru karaoke. Poți adăuga cuvintele manual."
     };
     f("review").textContent = notices[h.lyrics_status] || "";
     f("review").hidden = !f("review").textContent;
@@ -573,36 +591,154 @@ section { margin-top: 56px; }
 
   function renderLyrics(card, job, hook, key) {
     var list = card.querySelector('[data-f="lyrics"]');
-    var timeline = [
-      ...(hook.words || []).map(function (word) { return {...word, uncertain: false}; }),
-      ...(hook.lyrics_review || []).map(function (range) { return {...range, uncertain: true}; })
-    ].sort(function (a, b) { return a.start - b.start || Number(b.uncertain) - Number(a.uncertain); });
     var editable = MODE === "live" && job.status?.step === "done";
+    populateLyrics(list, card, job, hook.words || [], hook.lyrics_review || [], editable);
+    card.querySelector('[data-f="lyrics-title"]').hidden = list.hidden;
+  }
+
+  function populateLyrics(list, owner, job, words, review, editable) {
+    var timeline = [
+      ...words.map(function (word) { return {...word, uncertain: false}; }),
+      ...review.map(function (range) { return {...range, uncertain: true}; })
+    ].sort(function (a, b) { return a.start - b.start || Number(b.uncertain) - Number(a.uncertain); });
     var signature = JSON.stringify([timeline, editable, job.song]);
     if (list.dataset.signature === signature) return;
     list.dataset.signature = signature;
     list.replaceChildren();
     list.hidden = !timeline.length;
-    card.querySelector('[data-f="lyrics-title"]').hidden = list.hidden;
+    var lines = [];
     timeline.forEach(function (entry) {
+      var previous = lines[lines.length - 1];
+      if (!entry.uncertain && previous?.words?.length > 0 && previous.words.length < 9 && entry.start - previous.end <= .85 &&
+          !(/[.!?]$/.test(previous.words[previous.words.length - 1].word) && previous.words.length >= 4)) {
+        previous.words.push(entry);
+        previous.end = Math.max(previous.end, entry.end);
+      } else {
+        lines.push({...entry, words: entry.uncertain ? [] : [entry]});
+      }
+    });
+    lines.forEach(function (entry) {
       var row = document.createElement("li");
       row.classList.toggle("uncertain", entry.uncertain);
+      row.classList.toggle("lyric-line", !entry.uncertain);
       var cue = el('<button type="button" class="btn"><time></time> <span></span></button>');
       var interval = lyricTime(entry.start) + "–" + lyricTime(entry.end);
       cue.querySelector("time").textContent = interval;
-      cue.querySelector("span").textContent = entry.uncertain ? "Neclar · verifică manual" : entry.word;
+      var text = cue.querySelector("span");
+      if (entry.uncertain) text.textContent = "Neclar · verifică manual";
+      else entry.words.forEach(function (word, index) {
+        var term = document.createElement("span");
+        term.textContent = word.word;
+        term.title = lyricTime(word.start) + "–" + lyricTime(word.end);
+        if (index) text.append(" ");
+        text.append(term);
+      });
       cue.setAttribute("aria-label", "Ascultă " + cue.textContent);
       cue.disabled = !job.song;
-      cue.addEventListener("click", function () { togglePlay(card, key, entry); });
+      cue.addEventListener("click", function () { togglePlay(owner, null, entry); });
       row.append(cue);
       if (entry.uncertain && editable) {
         var correct = el('<button type="button" class="btn">Corectează pasajul</button>');
         correct.setAttribute("aria-label", "Corectează pasajul " + interval);
-        correct.addEventListener("click", function () { card._editAt(entry.start); });
+        correct.addEventListener("click", function () { owner._editAt(entry.start); });
         row.append(correct);
       }
       list.append(row);
     });
+  }
+
+  function parseTimedWords(value) {
+    return value.split(/\r?\n/).filter(function (line) { return line.trim(); }).map(function (line) {
+      var parts = line.trim().match(/^(\d+(?:[.,]\d+)?)\s+(\d+(?:[.,]\d+)?)\s+(.+)$/);
+      if (!parts) throw new Error("Folosește câte un rând de forma: 12.30 12.60 cuvânt");
+      return {start: Number(parts[1].replace(",", ".")), end: Number(parts[2].replace(",", ".")), word: parts[3]};
+    });
+  }
+
+  function timedText(words) {
+    return words.map(function (w) { return w.start + " " + w.end + " " + w.word; }).join("\n");
+  }
+
+  function focusAt(field, seconds) {
+    var offset = 0;
+    for (var line of field.value.split("\n")) {
+      if (Number(line.trim().split(/\s+/)[0].replace(",", ".")) >= seconds) break;
+      offset += line.length + 1;
+    }
+    field.focus();
+    field.setSelectionRange(offset, offset);
+  }
+
+  function renderSong(job) {
+    var sections = job.lyrics_sections || [], container = $("songSections");
+    $("secTranscript").hidden = !sections.length;
+    $("transcriptJump").hidden = !sections.length;
+    var editable = MODE === "live" && job.status?.step === "done";
+    var signature = JSON.stringify([job.job_id, sections, editable, job.song]);
+    if (container.dataset.signature !== signature) {
+      container.dataset.signature = signature;
+      container.replaceChildren();
+      sections.forEach(function (section) {
+        var card = el('<article class="song-section"><div class="label section-time"></div><h3></h3>' +
+          '<p class="label" data-f="review" role="status" hidden></p>' +
+          '<ul class="lyrics-timeline" aria-label="Versuri sincronizate"></ul></article>');
+        card.dataset.section = section.id;
+        card.querySelector("h3").textContent = section.label;
+        card.querySelector(".section-time").textContent = lyricTime(section.start) + "–" + lyricTime(section.end) +
+          (section.estimated ? " · Secțiune estimată" : "");
+        var note = card.querySelector('[data-f="review"]');
+        if (!section.words.length && !section.review.length) {
+          note.textContent = "Nu s-au detectat versuri în acest interval.";
+          note.hidden = false;
+        }
+        if (editable) wireSongEditor(card, section);
+        populateLyrics(card.querySelector("ul"), card, job, section.words, section.review, editable);
+        container.append(card);
+      });
+    }
+    var active = Array.from(container.children).find(function (card) { return card.dataset.section === state.activeSection; });
+    if (active && job.revision?.message) {
+      active.querySelector('[data-section-status]').textContent = job.revision.message;
+      active.querySelector('button[type="submit"]').disabled = job.revision.status === "pending";
+    }
+  }
+
+  function wireSongEditor(card, section) {
+    var editor = el('<details><summary>Corectează secțiunea</summary><form>' +
+      '<label>Nume <input name="label" maxlength="80" required></label> ' +
+      '<label>Start, final și cuvânt pe fiecare rând<textarea name="words" rows="6"></textarea></label>' +
+      (section.automatic ? '<button class="btn" type="button" data-section-restore>Încarcă propunerea automată</button> ' : '') +
+      '<button class="btn gold" type="submit">Salvează secțiunea</button>' +
+      '<div class="label" data-section-status role="status"></div></form></details>');
+    var form = editor.querySelector("form"), label = form.elements.label, words = form.elements.words;
+    var status = editor.querySelector('[data-section-status]');
+    var submit = form.querySelector('button[type="submit"]');
+    label.value = section.label;
+    words.value = timedText(section.words);
+    editor.querySelector('[data-section-restore]')?.addEventListener("click", function () {
+      label.value = section.automatic.label;
+      words.value = timedText(section.automatic.words);
+    });
+    card._editAt = function (seconds) {
+      editor.open = true;
+      focusAt(words, seconds);
+    };
+    form.addEventListener("submit", async function (event) {
+      event.preventDefault();
+      try {
+        var edit = {label: label.value};
+        if (words.value !== timedText(section.words)) edit.words = parseTimedWords(words.value);
+        submit.disabled = true;
+        state.activeSection = section.id;
+        var result = await revise("/sections/" + encodeURIComponent(section.id), "PATCH", edit);
+        status.textContent = result.message;
+        submit.disabled = result.status === "pending";
+      } catch (error) {
+        status.textContent = error.message;
+        submit.disabled = false;
+      }
+    });
+    card.append(editor);
   }
 
   async function revise(path, method, data) {
@@ -624,9 +760,7 @@ section { margin-top: 56px; }
     function load(hook) {
       field("start").value = hook.start;
       field("end").value = hook.end;
-      field("words").value = (hook.words || []).map(function (w) {
-        return w.start + " " + w.end + " " + w.word;
-      }).join("\n");
+      field("words").value = timedText(hook.words || []);
     }
     editor.addEventListener("toggle", function () {
       if (editor.open && !editor.dataset.loaded) {
@@ -640,14 +774,7 @@ section { margin-top: 56px; }
         editor.dataset.loaded = "1";
       }
       editor.open = true;
-      var words = field("words");
-      var offset = 0;
-      for (var line of words.value.split("\n")) {
-        if (Number(line.trim().split(/\s+/)[0].replace(",", ".")) >= seconds) break;
-        offset += line.length + 1;
-      }
-      words.focus();
-      words.setSelectionRange(offset, offset);
+      focusAt(field("words"), seconds);
     };
     field("restore").addEventListener("click", function () { load(card._hook.automatic || card._hook); });
     function bounds() {
@@ -664,11 +791,7 @@ section { margin-top: 56px; }
     field("save").addEventListener("click", async function () {
       try {
         var edit = bounds();
-        edit.words = field("words").value.split(/\r?\n/).filter(function (line) { return line.trim(); }).map(function (line) {
-          var parts = line.trim().match(/^(\d+(?:[.,]\d+)?)\s+(\d+(?:[.,]\d+)?)\s+(.+)$/);
-          if (!parts) throw new Error("Folosește câte un rând de forma: 12.30 12.60 cuvânt");
-          return {start: Number(parts[1].replace(",", ".")), end: Number(parts[2].replace(",", ".")), word: parts[3]};
-        });
+        edit.words = parseTimedWords(field("words").value);
         field("error").textContent = "";
         field("save").disabled = true;
         var result = await revise("/hooks/" + key, "PATCH", edit);
@@ -844,7 +967,8 @@ section { margin-top: 56px; }
   player.preload = "none";
   function stopPlay() {
     player.pause();
-    if (playing) playing.querySelector('[data-f="play"]').textContent = "▶ ASCULTĂ MOMENTUL";
+    var button = playing?.querySelector('[data-f="play"]');
+    if (button) button.textContent = "▶ ASCULTĂ MOMENTUL";
     playing = null;
   }
   player.addEventListener("timeupdate", function () {
@@ -864,7 +988,8 @@ section { margin-top: 56px; }
     };
     playing = card;
     playEnd = h.end;
-    card.querySelector('[data-f="play"]').textContent = "■ OPREȘTE";
+    var button = card.querySelector('[data-f="play"]');
+    if (button) button.textContent = "■ OPREȘTE";
     if (player.readyState >= 1) start(); else player.addEventListener("loadedmetadata", start, { once: true }), player.load();
   }
   function playbackError(card) {

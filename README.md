@@ -121,15 +121,15 @@ După ce `lyrics.py` dă cuvintele fiecărui hook:
 
 ## 5. Versurile (`lyrics.py`)
 
-- Whisper transcrie **doar hook-urile**, fiecare cu **4 secunde în plus înainte** (cât să acopere și mutarea cu o măsură din `refine_hooks`) și 2 secunde după. Audio-ul se încarcă o singură dată cu `faster_whisper.decode_audio(mp3_path, sampling_rate=16000)` și se taie din array.
-- `language`: `ro` sau `en` se dau direct lui Whisper. La `auto`, limba se detectează pe primul hook și apoi se fixează pentru celelalte.
+- Whisper transcrie **întreaga piesă** din audio-ul încărcat o singură dată cu `faster_whisper.decode_audio(mp3_path, sampling_rate=16000)`. Pipeline-ul extrage cuvintele din intervalele hook-urilor, cu 4 secunde înainte și 2 după pentru ajustarea începutului. Dacă unui hook îi lipsesc cuvintele necesare pentru karaoke, încearcă o transcriere locală și o folosește când aceasta recuperează suficiente cuvinte.
+- `language`: `ro` sau `en` se dau direct lui Whisper. La `auto`, limba se detectează pentru piesă.
 - Modelul implicit este `large-v3` pe CUDA când `torch` detectează GPU, altfel `medium` pe CPU cu `int8`. CPU nu necesită `torch`. Pentru o probă locală poți seta `HOOKLAB_WHISPER_DEVICE=cpu` și `HOOKLAB_WHISPER_MODEL=base`. Prima utilizare descarcă modelul în cache.
 - `word_timestamps=True`, `vad_filter=True`. Se păstrează doar cuvintele cu `probability ≥ 0,3`. Pentru cuvintele sub prag se păstrează intervalul pentru verificare manuală, iar textul estimat se elimină. Intervalele apropiate la cel mult 0,3 s se reunesc.
 - **Demucs e oprit implicit și nu e în `requirements.txt`** (instalarea lui poate schimba versiunea de torch). Pornește doar cu `HOOKLAB_DEMUCS=1`, după `pip install demucs` (prin `sys.executable -m demucs --two-stems=vocals`).
 - **Versurile corecte:** dacă există `lyrics_txt`, pentru fiecare hook se caută în fișier bucata care se potrivește cel mai bine cu ce a auzit Whisper (`difflib.SequenceMatcher` pe cuvinte normalizate: litere mici, fără diacritice, fără punctuație). Unde potrivirea e cuvânt-la-cuvânt, se afișează cuvântul din fișier, cu timpii de la Whisper.
 - Modelul se încarcă o singură dată (variabilă globală). Funcția `load_model()` e separată, ca serverul să o poată apela la pornire.
 - Fiecare `word` e curățat de spații la capete (Whisper le dă cu spațiu în față).
-- Rezultatul conține `language`, `words_by_hook` (liste de `{word, start, end}`) și `review_by_hook` (liste de `{start, end}`, în secunde absolute). Se salvează în `out_dir/words.json`. Pipeline-ul limitează intervalele de verificare la fiecare hook și le expune în `lyrics_review`. Dacă transcrierea eșuează, pipeline-ul continuă cu un mesaj de eroare pe card, iar utilizatorul poate introduce versurile manual.
+- Rezultatul conține `language`, `words_by_hook` (liste de `{word, start, end}`), `review_by_hook` (liste de `{start, end}`) și `sections`, cu secunde absolute față de începutul piesei. Se salvează în `out_dir/words.json`. Pipeline-ul expune secțiunile în `lyrics_sections`. Dacă transcrierea eșuează, pipeline-ul continuă cu un mesaj de eroare pe card, iar utilizatorul poate introduce versurile manual.
 
 ---
 
@@ -264,7 +264,7 @@ Un singur accent: auriul apare **doar** pe butonul principal, pe Hook Score, pe 
 - `?job=<id>`: după „Generează”, adresa primește `job_id`; la reîncărcare pagina continuă cu același job.
 - Cardurile de hook apar **imediat ce există `job.hooks`** și se actualizează dacă `start`/`end` se schimbă după pasul de versuri.
 - Fiecare tile rămâne 9:16 și afișează starea clipului. „Se generează…” are animația de așteptare. „Se încarcă preview-ul…” apare când playerul citește fișierul sau așteaptă date. Când clipul este gata, butonul ▶ pornește preview-ul în tile, cu `controls playsinline preload="metadata"`. O eroare de randare sau de redare apare pe tile-ul afectat. Cu mișcare redusă, stările rămân vizibile și animațiile sunt oprite.
-- Antetul fiecărui hook indică numărul de clipuri gata, inclusiv când cardul este restrâns. Tile-ul afișează șablonul, sursa când există variante, intervalul și fontul. Actualizarea progresului sau a selecției ZIP păstrează playerul. O regenerare reușită înlocuiește previzualizarea cu exportul nou.
+- Toate cardurile de hook sunt deschise inițial, cu tile-urile înainte de editorul de versuri. Le poți restrânge din antet, care afișează numărul de clipuri gata. Tile-ul afișează șablonul, sursa când există variante, intervalul și fontul. Actualizarea progresului sau a selecției ZIP păstrează playerul. O regenerare reușită înlocuiește previzualizarea cu exportul nou.
 - „COPIAZĂ” merge și pe `http://` (dacă `navigator.clipboard` nu există: `textarea` ascuns + `document.execCommand('copy')`), apoi scrie „COPIAT ✓”.
 - Sub clipuri, mic: „Text propus de AI” (dacă `captions_source` e `api`) și „Pe TikTok: alege sunetul oficial al piesei, dacă există”.
 - Pe pagină scrie „Hook Score”, niciodată „scor viral”. Totul în română. Fără fișiere de pe internet.
@@ -273,7 +273,8 @@ Un singur accent: auriul apare **doar** pe butonul principal, pe Hook Score, pe 
 
 ### 8.4 Verificarea manuală a versurilor și editarea unui moment
 
-- Încarcă un MP3 și selectează limba, vibe-ul și fontul. Cardul fiecărui moment afișează cuvintele în ordine, cu intervale absolute `mm:ss.mmm` față de începutul piesei. Apasă pe un cuvânt sau pe un marcaj ca să asculți intervalul respectiv. Pasajele transcrise cu încredere scăzută sunt evidențiate în ordinea lor cu textul „Neclar · verifică manual”. O transcriere eșuată și lipsa cuvintelor suficiente pentru karaoke au mesaje distincte.
+- Cardul fiecărui moment afișează versurile în rânduri, cu intervale absolute `mm:ss.mmm`. Apasă pe un rând sau pe un marcaj ca să asculți intervalul. Pasajele incerte sunt evidențiate cu „Neclar · verifică manual”. O transcriere eșuată și lipsa cuvintelor suficiente pentru karaoke au mesaje distincte.
+- **Versurile complete** grupează transcrierea în secțiuni estimate. Intro-ul și finalul sunt deduse din intervalele fără versuri detectate, iar Refrenul este sugerat când se repetă rânduri similare. Poți schimba numele sau corecta textul și timpii. Dacă versurile corectate intră într-un clip existent, se regenerează exporturile afectate. API-ul este `PATCH /jobs/{job_id}/sections/{section_id}` cu `{label, words?}`.
 - După procesare, deschide „Corectează intervalul și versurile” sau apasă „Corectează pasajul” lângă un marcaj neclar. Editorul poziționează cursorul lângă rândurile din intervalul ales. Introdu începutul și sfârșitul în secunde. Pentru karaoke, scrie câte un cuvânt pe rând, cu timpi absoluți în piesă, de exemplu `12.30 12.60 iubire`. Poți asculta intervalul înainte de salvare sau încărca din nou propunerea automată.
 - Salvarea verifică intervalul de 8–20 s și timpii cuvintelor. Regenerează clipurile momentului cu șabloanele, fundalurile și setările jobului. Dacă regenerarea eșuează, versiunea anterioară rămâne disponibilă. Un clip eșuat poate fi reîncercat individual. Dacă pagina pierde legătura cu serverul, afișează un mesaj și încearcă automat să reia actualizarea.
 - API: `PATCH /jobs/{job_id}/hooks/{hook_index}` primește `{start, end, words: [{word, start, end}]}`. `POST /jobs/{job_id}/clips/{clip_id}/retry` reîncearcă un clip. Pentru o regenerare, `GET /jobs/{job_id}` include `revision.status` (`pending`, `ok` sau `error`) și `revision.message`. Starea versurilor pe moment este `lyrics_status` (`ready`, `no_vocals`, `needs_review`, `error`, `simulated` sau `manual`). `lyrics_review` conține intervalele de verificat.
