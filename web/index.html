@@ -1,0 +1,609 @@
+<!DOCTYPE html>
+<html lang="ro">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>HookLab – găsește momentul</title>
+<style>
+@font-face { font-family: "MontserratBlack"; src: url("/fonts/Montserrat-Black.ttf") format("truetype"); font-weight: 900; font-display: swap; }
+:root {
+  --bg: #0B0B0C; --card: #141416; --card2: #1A1A1D; --line: #26262A; --line2: #3A3A3E;
+  --text: #F5F5F2; --muted: #8C8C91; --gold: #A69467; --gold2: #C9B78A; --on-gold: #191919;
+  --display: "MontserratBlack", "Helvetica Neue", Arial, sans-serif;
+  --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  --sans: "Helvetica Neue", Helvetica, Arial, system-ui, sans-serif;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; background: var(--bg); color: var(--text); font-family: var(--sans); -webkit-font-smoothing: antialiased; }
+a { color: inherit; }
+.wrap { max-width: 1120px; margin: 0 auto; padding: 0 24px 80px; }
+.display { font-family: var(--display); font-weight: 900; text-transform: uppercase; letter-spacing: -0.04em; line-height: .92; margin: 0; }
+.label { font-family: var(--mono); font-size: 11px; text-transform: uppercase; letter-spacing: .12em; color: var(--muted); }
+.label b { color: var(--gold); font-weight: 400; }
+.muted { color: var(--muted); }
+[hidden] { display: none !important; }
+
+/* bara de sus */
+.top { display: flex; justify-content: space-between; align-items: center; padding: 22px 0 50px; }
+.logo { height: 46px; width: auto; display: block; }
+.hl-liquid { transition: y .6s ease; }
+.running .hl-bubbles circle { animation: bubble 1.6s ease-in infinite; transform-box: fill-box; }
+.running .hl-bubbles circle:nth-child(2) { animation-delay: .5s; }
+.running .hl-bubbles circle:nth-child(3) { animation-delay: 1s; }
+@keyframes bubble { 0% { transform: translateY(0); opacity: 0; } 20% { opacity: 1; } 100% { transform: translateY(-38px); opacity: 0; } }
+
+/* titlul */
+.hero h1 { font-size: clamp(44px, 9vw, 104px); margin-top: 12px; }
+.hero h1 span { display: block; }
+.hero h1 .dim { color: var(--line2); }
+.hero p { color: var(--muted); font-size: 17px; line-height: 1.5; max-width: 520px; margin: 22px 0 0; }
+.demo-tag { display: inline-block; margin-top: 18px; padding: 7px 14px; border: 1px solid var(--gold); border-radius: 999px; color: var(--gold); }
+
+section { margin-top: 56px; }
+.sec-head { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; margin-bottom: 12px; }
+.card { background: var(--card); border: 1px solid var(--line); border-radius: 22px; padding: 26px; }
+
+/* formularul */
+.form { display: grid; grid-template-columns: 1.15fr 1fr; gap: 20px; }
+.drop { border: 1px dashed var(--line2); border-radius: 16px; min-height: 170px; display: flex; align-items: center; gap: 16px; padding: 22px; cursor: pointer; transition: border-color .2s, background .2s; }
+.drop:hover, .drop.over { border-color: var(--gold); background: var(--card2); }
+.drop .ico { width: 46px; height: 46px; border-radius: 12px; background: var(--card2); display: grid; place-items: center; color: var(--gold); font-size: 18px; flex: none; }
+.drop .name { font-weight: 600; font-size: 16px; word-break: break-all; }
+.drop .meta { color: var(--muted); font-size: 13px; margin-top: 4px; }
+.fields { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; align-content: start; }
+.field { background: var(--bg); border: 1px solid var(--line); border-radius: 12px; padding: 10px 14px; display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.field:focus-within { border-color: var(--line2); }
+.field .label { font-size: 10px; }
+.field input, .field select { background: transparent; border: 0; color: var(--text); font: 15px var(--sans); padding: 0; outline: none; width: 100%; }
+.field select option { background: var(--card); }
+.field.file { cursor: pointer; }
+.field.file span.v { font-size: 15px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.field.file span.v.empty { color: var(--muted); }
+.full { grid-column: 1 / -1; }
+.btn { font-family: var(--mono); font-size: 12px; text-transform: uppercase; letter-spacing: .12em; border-radius: 999px; border: 1px solid var(--line2); background: transparent; color: var(--text); padding: 11px 18px; cursor: pointer; text-decoration: none; display: inline-flex; align-items: center; justify-content: center; gap: 8px; white-space: nowrap; }
+.btn:hover { border-color: var(--muted); }
+.btn.gold { background: var(--gold); border-color: var(--gold); color: var(--on-gold); font-weight: 700; }
+.btn.gold:hover { background: var(--gold2); border-color: var(--gold2); }
+.btn:disabled, .btn.off { opacity: .5; cursor: default; pointer-events: none; }
+.btn.big { padding: 14px 22px; }
+.form-msg { min-height: 18px; font-size: 13px; color: var(--text); }
+
+/* progresul */
+.segs { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
+.seg { height: 4px; background: var(--line); border-radius: 4px; overflow: hidden; }
+.seg i { display: block; height: 100%; width: 0; background: var(--gold); transition: width .6s ease; }
+.steps { display: flex; gap: 22px; margin-top: 10px; flex-wrap: wrap; }
+.steps .label { color: var(--muted); }
+.steps .done { color: var(--text); }
+.steps .cur { color: var(--gold); }
+.status-err { color: var(--text); }
+
+/* hook-urile */
+.hooks { display: flex; flex-direction: column; gap: 14px; }
+.hook { padding: 26px; opacity: 0; transform: translateY(12px); transition: opacity .5s ease, transform .5s ease; }
+.hook.in { opacity: 1; transform: none; }
+.hook-head { display: flex; justify-content: space-between; gap: 16px; cursor: pointer; }
+.hook-head h3 { font-size: 30px; }
+.hook-head .label { margin-top: 8px; }
+.score { text-align: right; flex: none; }
+.score .n { font-family: var(--display); font-weight: 900; font-size: 64px; letter-spacing: -0.04em; line-height: .9; color: var(--gold); }
+.score .label { display: block; margin-top: 6px; }
+.hook.closed .score .n { font-size: 40px; }
+.reason { color: var(--muted); font-size: 16px; line-height: 1.5; max-width: 560px; margin: 12px 0 0; }
+.bars { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; margin: 26px 0 22px; }
+.bar { height: 3px; background: var(--line); border-radius: 3px; margin-top: 10px; overflow: hidden; }
+.bar i { display: block; height: 100%; background: var(--text); width: 0; transition: width .8s ease; }
+.hook.closed .hook-body { display: none; }
+
+/* clipurile */
+.clips { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 250px)); gap: 14px; margin-top: 22px; }
+.clip { background: var(--card2); border: 1px solid var(--line); border-radius: 18px; overflow: hidden; display: flex; flex-direction: column; }
+.clip .frame { position: relative; aspect-ratio: 9 / 16; background: #0f0f11; }
+.clip video { width: 100%; height: 100%; object-fit: cover; display: block; background: #000; }
+.clip .badge { position: absolute; top: 10px; left: 10px; z-index: 1; padding: 6px 12px; border-radius: 999px; background: rgba(11,11,12,.7); border: 1px solid var(--line2); font-family: var(--mono); font-size: 10px; letter-spacing: .12em; text-transform: uppercase; pointer-events: none; }
+.clip .ph { position: absolute; inset: 0; display: grid; place-items: center; text-align: center; padding: 20px; color: var(--muted); font-family: var(--mono); font-size: 11px; letter-spacing: .12em; text-transform: uppercase; }
+.clip .ph.pending { background: linear-gradient(110deg, #141416 30%, #1f1f23 50%, #141416 70%); background-size: 250% 100%; animation: shimmer 1.6s linear infinite; }
+@keyframes shimmer { from { background-position: 100% 0; } to { background-position: -150% 0; } }
+.clip .info { padding: 14px; display: flex; flex-direction: column; gap: 8px; flex: 1; }
+.clip h4 { font-family: var(--display); font-weight: 900; text-transform: uppercase; letter-spacing: -0.02em; font-size: 15px; margin: 0; }
+.clip .cap { color: var(--muted); font-size: 13px; line-height: 1.45; flex: 1; }
+.clip .acts { display: flex; gap: 6px; flex-wrap: wrap; }
+.clip .acts .btn { padding: 8px 12px; font-size: 10px; }
+.note { margin-top: 14px; font-size: 10px; }
+
+/* jos */
+.foot { display: flex; justify-content: space-between; align-items: center; gap: 16px; flex-wrap: wrap; margin-top: 40px; }
+
+@media (max-width: 760px) {
+  .wrap { padding: 0 16px 60px; }
+  .top { padding-bottom: 36px; }
+  .top .label { display: none; }
+  .card, .hook { border-radius: 18px; padding: 18px; }
+  .form { grid-template-columns: 1fr; }
+  .drop { min-height: 110px; }
+  .hook-head h3 { font-size: 24px; }
+  .score .n { font-size: 48px; }
+  .bars { gap: 10px; }
+  .clips { grid-template-columns: 1fr 1fr; gap: 10px; }
+  .steps { gap: 12px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation: none !important; transition: none !important; }
+  .hook { opacity: 1; transform: none; }
+}
+</style>
+</head>
+<body>
+<div class="wrap" id="app">
+
+  <header class="top">
+    <!-- logo inline (assets/brand/logo_hooklab.svg), ca să se poată anima -->
+    <svg class="logo" id="logo" xmlns="http://www.w3.org/2000/svg" viewBox="-10 -10 337.0 180.0" role="img" aria-label="HookLab">
+      <title>HookLab</title>
+      <defs>
+        <clipPath id="hl-flask"><path d="M143.5,96.0 L165.5,96.0 L165.5,111.0 L194.5,153.0 Q196.5,160.0 187.5,160.0 L121.5,160.0 Q112.5,160.0 114.5,153.0 L143.5,111.0 Z"/></clipPath>
+        <linearGradient id="hl-gold" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#C9B78A"/><stop offset="1" stop-color="#A69467"/></linearGradient>
+      </defs>
+      <g class="hl-letters" fill="#F5F5F2"><path d="M51.1 70.0V0.0H74.7V70.0ZM5.7 70.0V0.0H29.3V70.0ZM27.700000000000003 44.2V24.799999999999997H52.7V44.2ZM118.85000000000001 71.6Q110.30000000000001 71.6 103.05000000000001 68.9Q95.80000000000001 66.2 90.5 61.25Q85.2 56.3 82.25 49.60285714285714Q79.30000000000001 42.90571428571428 79.30000000000001 34.95285714285714Q79.30000000000001 27.0 82.25033112582781 20.37142857142857Q85.20066225165563 13.74285714285714 90.50033112582781 8.771428571428569Q95.80000000000001 3.799999999999997 103.04278846153846 1.0999999999999943Q110.28557692307693 -1.6000000000000085 118.80000000000001 -1.6000000000000085Q127.4 -1.6000000000000085 134.60000000000002 1.0999999999999943Q141.8 3.799999999999997 147.0996688741722 8.771428571428569Q152.39933774834438 13.74285714285714 155.3496688741722 20.37142857142857Q158.3 27.0 158.3 34.95285714285714Q158.3 42.90571428571428 155.35000000000002 49.60285714285714Q152.4 56.3 147.10000000000002 61.25Q141.8 66.2 134.60000000000002 68.9Q127.4 71.6 118.85000000000001 71.6ZM118.79552238805971 52.5Q122.10000000000001 52.5 124.95000000000002 51.3Q127.80000000000001 50.099999999999994 129.95000000000002 47.849999999999994Q132.10000000000002 45.599999999999994 133.3 42.349999999999994Q134.5 39.099999999999994 134.5 35.0Q134.5 30.9 133.3 27.65Q132.10000000000002 24.4 129.95000000000002 22.15Q127.80000000000001 19.9 124.9544776119403 18.7Q122.1089552238806 17.5 118.80447761194031 17.5Q115.5 17.5 112.65 18.7Q109.80000000000001 19.9 107.65 22.15Q105.5 24.4 104.30000000000001 27.65Q103.10000000000001 30.9 103.10000000000001 35.0Q103.10000000000001 39.099999999999994 104.30000000000001 42.349999999999994Q105.5 45.599999999999994 107.65 47.849999999999994Q109.80000000000001 50.099999999999994 112.64552238805972 51.3Q115.49104477611942 52.5 118.79552238805971 52.5ZM199.65000000000003 71.6Q191.10000000000002 71.6 183.85000000000002 68.9Q176.60000000000002 66.2 171.3 61.25Q166.00000000000003 56.3 163.05 49.60285714285714Q160.10000000000002 42.90571428571428 160.10000000000002 34.95285714285714Q160.10000000000002 27.0 163.05033112582782 20.37142857142857Q166.00066225165565 13.74285714285714 171.30033112582782 8.771428571428569Q176.60000000000002 3.799999999999997 183.84278846153848 1.0999999999999943Q191.08557692307693 -1.6000000000000085 199.60000000000002 -1.6000000000000085Q208.20000000000002 -1.6000000000000085 215.40000000000003 1.0999999999999943Q222.60000000000002 3.799999999999997 227.89966887417222 8.771428571428569Q233.1993377483444 13.74285714285714 236.14966887417222 20.37142857142857Q239.10000000000002 27.0 239.10000000000002 34.95285714285714Q239.10000000000002 42.90571428571428 236.15000000000003 49.60285714285714Q233.20000000000002 56.3 227.90000000000003 61.25Q222.60000000000002 66.2 215.40000000000003 68.9Q208.20000000000002 71.6 199.65000000000003 71.6ZM199.59552238805972 52.5Q202.90000000000003 52.5 205.75000000000003 51.3Q208.60000000000002 50.099999999999994 210.75000000000003 47.849999999999994Q212.90000000000003 45.599999999999994 214.10000000000002 42.349999999999994Q215.3 39.099999999999994 215.3 35.0Q215.3 30.9 214.10000000000002 27.65Q212.90000000000003 24.4 210.75000000000003 22.15Q208.60000000000002 19.9 205.75447761194033 18.7Q202.9089552238806 17.5 199.60447761194033 17.5Q196.3 17.5 193.45000000000002 18.7Q190.60000000000002 19.9 188.45000000000002 22.15Q186.3 24.4 185.10000000000002 27.65Q183.90000000000003 30.9 183.90000000000003 35.0Q183.90000000000003 39.099999999999994 185.10000000000002 42.349999999999994Q186.3 45.599999999999994 188.45000000000002 47.849999999999994Q190.60000000000002 50.099999999999994 193.44552238805971 51.3Q196.29104477611943 52.5 199.59552238805972 52.5ZM264.8 55.0 263.5 29.099999999999994 289.90000000000003 0.0H315.6L286.0 32.6L272.90000000000003 46.0ZM243.70000000000002 70.0V0.0H266.90000000000003V70.0ZM289.70000000000005 70.0 269.1 42.8 284.40000000000003 26.599999999999994 317.0 70.0Z"/><path d="M52.250000000000014 160.0V90.0H75.85000000000001V141.7H107.45000000000002V160.0Z"/><path d="M201.45000000000002 160.0V90.0H238.85000000000002Q253.35000000000002 90.0 260.25 95.15Q267.15000000000003 100.3 267.15000000000003 108.3Q267.15000000000003 113.6 264.20000000000005 117.75Q261.25 121.9 255.65000000000003 124.3Q250.05000000000004 126.69999999999999 241.85000000000002 126.69999999999999L243.85000000000002 121.3Q252.05000000000004 121.3 258.00000000000006 123.6Q263.95000000000005 125.9 267.20000000000005 130.25Q270.45000000000005 134.6 270.45000000000005 140.7Q270.45000000000005 149.8 262.90000000000003 154.9Q255.35000000000002 160.0 240.85000000000002 160.0ZM224.65000000000003 143.5H238.85000000000002Q242.75000000000003 143.5 244.70000000000005 142.1Q246.65000000000003 140.7 246.65000000000003 138.0Q246.65000000000003 135.3 244.70000000000005 133.9Q242.75000000000003 132.5 238.85000000000002 132.5H223.05000000000004V116.9H235.65000000000003Q239.65000000000003 116.9 241.50000000000003 115.55Q243.35000000000002 114.19999999999999 243.35000000000002 111.69999999999999Q243.35000000000002 109.1 241.50000000000003 107.8Q239.65000000000003 106.5 235.65000000000003 106.5H224.65000000000003Z"/></g>
+      <g clip-path="url(#hl-flask)">
+        <rect class="hl-liquid" x="70.5" y="125.0" width="168.0" height="64.0" fill="url(#hl-gold)"/>
+        <g class="hl-bubbles" fill="#0B0B0C" fill-opacity=".45">
+          <circle cx="141.5" cy="147.0" r="4.2"/><circle cx="165.5" cy="137.0" r="3.1"/><circle cx="154.5" cy="126.0" r="2.3"/>
+        </g>
+      </g>
+      <g class="hl-glass" fill="none" stroke="#F5F5F2" stroke-width="10" stroke-linejoin="round" stroke-linecap="round"><path d="M143.5,96.0 L165.5,96.0 L165.5,111.0 L194.5,153.0 Q196.5,160.0 187.5,160.0 L121.5,160.0 Q112.5,160.0 114.5,153.0 L143.5,111.0 Z"/><path d="M136.5,91.0 L172.5,91.0"/></g>
+    </svg>
+    <div class="label">HACKSTAGE 2026 · <b>CONTENT &amp; PRODUCTION</b></div>
+  </header>
+
+  <div class="hero">
+    <div class="label">00 · HOOKLAB</div>
+    <h1 class="display"><span>GĂSEȘTE MOMENTUL.</span><span class="dim">FĂ CAMPANIA.</span></h1>
+    <p>Alte aplicații editează video. Noi analizăm piesa: cele 3 momente care merită promovate, explicate, și clipurile gata de postat.</p>
+    <div class="label demo-tag" id="demoTag" hidden>REZULTAT GENERAT ANTERIOR</div>
+  </div>
+
+  <!-- 01 · PIESA -->
+  <section id="secForm">
+    <div class="sec-head"><div class="label">01 · <b>PIESA</b></div></div>
+    <form class="card form" id="form" autocomplete="off">
+      <label class="drop" id="drop">
+        <input type="file" id="mp3" name="mp3" accept=".mp3,audio/mpeg" hidden>
+        <div class="ico">♪</div>
+        <div>
+          <div class="name" id="mp3Name">Alege piesa (.mp3)</div>
+          <div class="meta" id="mp3Meta">trage fișierul aici sau apasă · maximum 50 MB, minimum 30 s</div>
+        </div>
+      </label>
+      <div class="fields">
+        <label class="field"><span class="label">Artist</span><input name="artist" placeholder="Nume Artist"></label>
+        <label class="field"><span class="label">Titlu</span><input name="title" placeholder="Titlul piesei"></label>
+        <label class="field"><span class="label">Limba</span>
+          <select name="language"><option value="auto">Automat</option><option value="ro">Română</option><option value="en">Engleză</option></select>
+        </label>
+        <label class="field"><span class="label">Vibe</span>
+          <select name="vibe"><option value="auto">Auto</option><option value="party">Party</option><option value="summer">Summer</option><option value="sad">Sad</option><option value="night">Night</option><option value="love">Love</option></select>
+        </label>
+        <label class="field file"><span class="label">Versuri (opțional)</span>
+          <input type="file" id="lyrics" name="lyrics_txt" accept=".txt,text/plain" hidden>
+          <span class="v empty" id="lyricsName">alege .txt</span>
+        </label>
+        <label class="field"><span class="label">Font (opțional)</span>
+          <select name="font"><option value="montserrat">Montserrat</option><option value="anton">Anton</option></select>
+        </label>
+        <button class="btn gold big full" id="go" type="submit">GENEREAZĂ</button>
+        <div class="form-msg full" id="formMsg" role="status"></div>
+      </div>
+    </form>
+  </section>
+
+  <!-- 02 · ANALIZA -->
+  <section id="secProgress" hidden>
+    <div class="sec-head">
+      <div class="label">02 · <b>ANALIZA</b></div>
+      <div class="label" id="statusText"></div>
+    </div>
+    <div class="segs"><div class="seg"><i></i></div><div class="seg"><i></i></div><div class="seg"><i></i></div><div class="seg"><i></i></div></div>
+    <div class="steps" id="steps"></div>
+    <div class="label" id="simulated" style="margin-top:8px" hidden></div>
+  </section>
+
+  <!-- 03 · MOMENTELE -->
+  <section id="secHooks" hidden>
+    <div class="sec-head"><div class="label">03 · <b>MOMENTELE</b> · <span id="hookCount">0</span> GĂSITE</div></div>
+    <div class="hooks" id="hooks"></div>
+    <div class="foot" id="foot" hidden>
+      <a class="btn gold big off" id="zip" href="#">⬇ DESCARCĂ TOT · ZIP</a>
+      <div class="label" id="footInfo"></div>
+    </div>
+  </section>
+
+</div>
+
+<script>
+(function () {
+  "use strict";
+
+  // ---------- utilitare ----------
+  var $ = function (id) { return document.getElementById(id); };
+  var params = new URLSearchParams(location.search);
+  var MODE = params.get("demo") === "1" ? "demo" : params.get("fake") === "1" ? "fake" : "live";
+  var reduced = window.matchMedia && matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+  var STEPS = [
+    { key: "hooks", label: "MOMENTE", from: 0, to: 15 },
+    { key: "lyrics", label: "VERSURI", from: 15, to: 40 },
+    { key: "captions", label: "TEXTE", from: 40, to: 50 },
+    { key: "render", label: "CLIPURI", from: 50, to: 100 }
+  ];
+  var ORDER = ["queued", "hooks", "lyrics", "captions", "render", "done"];
+
+  function esc(s) {
+    return String(s == null ? "" : s).replace(/[&<>"']/g, function (c) {
+      return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c];
+    });
+  }
+  function url(path) {
+    if (!path) return "";
+    return /^(https?:)?\//.test(path) ? path : "/" + path;
+  }
+  function mmss(sec) {
+    sec = Math.max(0, Math.round(Number(sec) || 0));
+    var m = Math.floor(sec / 60), s = sec % 60;
+    return (m < 10 ? "0" : "") + m + ":" + (s < 10 ? "0" : "") + s;
+  }
+  function num(x) { return (Math.round((Number(x) || 0) * 10) / 10).toFixed(1); }
+  function el(html) { var t = document.createElement("template"); t.innerHTML = html.trim(); return t.content.firstChild; }
+
+  // ---------- logo: eprubeta se umple cu progresul ----------
+  var liquid = document.querySelector("#logo .hl-liquid");
+  function setLiquid(p, running) {
+    if (p == null) liquid.setAttribute("y", "125");
+    else liquid.setAttribute("y", (160 - Math.max(0, Math.min(100, p)) / 100 * 49).toFixed(1));
+    $("app").classList.toggle("running", !!running && !reduced);
+  }
+
+  // ---------- formularul ----------
+  var mp3 = $("mp3"), drop = $("drop"), lyrics = $("lyrics");
+
+  function showMp3(file) {
+    if (!file) return;
+    $("mp3Name").textContent = file.name;
+    var mb = (file.size / 1048576).toFixed(1).replace(".", ",") + " MB";
+    $("mp3Meta").textContent = mb + " · gata de analiză";
+    var a = new Audio();
+    a.preload = "metadata";
+    a.onloadedmetadata = function () {
+      $("mp3Meta").textContent = mmss(a.duration).replace(/^0/, "") + " · " + mb + " · gata de analiză";
+      URL.revokeObjectURL(a.src);
+    };
+    a.src = URL.createObjectURL(file);
+  }
+  mp3.addEventListener("change", function () { showMp3(mp3.files[0]); });
+  ["dragenter", "dragover"].forEach(function (ev) {
+    drop.addEventListener(ev, function (e) { e.preventDefault(); drop.classList.add("over"); });
+  });
+  ["dragleave", "drop"].forEach(function (ev) {
+    drop.addEventListener(ev, function (e) { e.preventDefault(); drop.classList.remove("over"); });
+  });
+  drop.addEventListener("drop", function (e) {
+    var f = e.dataTransfer.files[0];
+    if (!f) return;
+    var dt = new DataTransfer(); dt.items.add(f); mp3.files = dt.files;
+    showMp3(f);
+  });
+  lyrics.addEventListener("change", function () {
+    var f = lyrics.files[0], v = $("lyricsName");
+    v.textContent = f ? f.name : "alege .txt";
+    v.classList.toggle("empty", !f);
+  });
+
+  function busy(on) {
+    var b = $("go");
+    b.disabled = on;
+    b.textContent = on ? "SE GENEREAZĂ…" : "GENEREAZĂ";
+  }
+  function formMsg(t) { $("formMsg").textContent = t || ""; }
+
+  $("form").addEventListener("submit", function (e) {
+    e.preventDefault();
+    formMsg("");
+    var f = mp3.files[0];
+    if (!f) return formMsg("Alege un fișier mp3.");
+    if (!/\.mp3$/i.test(f.name)) return formMsg("Fișierul piesei trebuie să fie .mp3.");
+    if (f.size > 50 * 1048576) return formMsg("Fișierul mp3 e prea mare (maximum 50 MB).");
+    if (MODE === "fake") return startFake();
+
+    busy(true);
+    fetch("/jobs", { method: "POST", body: new FormData($("form")) })
+      .then(function (r) {
+        return r.json().catch(function () { return {}; }).then(function (d) {
+          if (!r.ok) throw new Error(d.detail || "Serverul a răspuns cu eroare (" + r.status + ").");
+          return d;
+        });
+      })
+      .then(function (d) {
+        params.set("job", d.job_id);
+        history.replaceState(null, "", "?" + params.toString());
+        resetResults();
+        poll(d.job_id);
+      })
+      .catch(function (err) {
+        busy(false);
+        formMsg(err.message === "Failed to fetch" ? "Serverul nu răspunde. E pornit?" : err.message);
+      });
+  });
+
+  // ---------- desenarea jobului ----------
+  var state = { job: null, hookEls: {}, clipEls: {}, zipHref: "#" };
+
+  function resetResults() {
+    $("hooks").innerHTML = "";
+    state.hookEls = {}; state.clipEls = {};
+    $("secHooks").hidden = true; $("foot").hidden = true;
+  }
+
+  function render(job) {
+    state.job = job;
+    var st = job.status || {}, step = st.step || "queued", p = Number(st.percent) || 0;
+    var running = step !== "done" && step !== "error";
+    busy(running && MODE !== "demo");
+    setLiquid(p, running);
+
+    // progres
+    $("secProgress").hidden = false;
+    $("statusText").textContent = st.text || "";
+    $("statusText").className = "label" + (step === "error" ? " status-err" : "");
+    var segs = document.querySelectorAll(".seg i"), idx = ORDER.indexOf(step);
+    var html = "";
+    STEPS.forEach(function (s, i) {
+      var fill = step === "done" ? 100 : Math.max(0, Math.min(100, (p - s.from) / (s.to - s.from) * 100));
+      segs[i].style.width = fill + "%";
+      var done = step === "done" || idx > ORDER.indexOf(s.key);
+      var cur = s.key === step;
+      html += '<span class="label ' + (done ? "done" : cur ? "cur" : "") + '">' + (done ? "✓ " : "○ ") + s.label + "</span>";
+    });
+    $("steps").innerHTML = html;
+    var sim = st.simulated || [];
+    $("simulated").hidden = !sim.length;
+    $("simulated").textContent = sim.length ? "SIMULAT (din fake_job.json): " + sim.join(", ") : "";
+
+    // hook-uri
+    var hooks = job.hooks || [];
+    if (hooks.length) {
+      $("secHooks").hidden = false;
+      $("hookCount").textContent = hooks.length;
+      hooks.forEach(function (h, i) { renderHook(job, h, i); });
+    }
+
+    // ZIP + rezumat
+    var clips = job.clips || [];
+    var ok = clips.filter(function (c) { return c.status === "ok"; }).length;
+    if (hooks.length && (clips.length || step === "done")) {
+      $("foot").hidden = false;
+      $("footInfo").textContent = ok + " CLIPURI · 1080×1920 · CREDITE INCLUSE";
+      var zip = $("zip");
+      zip.href = MODE === "demo" ? "/demo/zip" : MODE === "fake" ? "#" : "/jobs/" + encodeURIComponent(job.job_id) + "/zip";
+      zip.classList.toggle("off", !(step === "done" && ok > 0 && MODE !== "fake"));
+    }
+  }
+
+  function renderHook(job, h, i) {
+    var key = h.index != null ? h.index : i;
+    var card = state.hookEls[key];
+    if (!card) {
+      card = el(
+        '<article class="card hook' + (i === 0 ? "" : " closed") + '">' +
+          '<div class="hook-head">' +
+            '<div><h3 class="display" data-f="label"></h3><div class="label" data-f="meta"></div></div>' +
+            '<div class="score"><div class="n" data-f="score">0.0</div><span class="label">HOOK SCORE</span></div>' +
+          "</div>" +
+          '<div class="hook-body">' +
+            '<p class="reason" data-f="reason"></p>' +
+            '<div class="bars">' +
+              '<div><div class="label" data-f="rep"></div><div class="bar"><i data-f="repBar"></i></div></div>' +
+              '<div><div class="label" data-f="en"></div><div class="bar"><i data-f="enBar"></i></div></div>' +
+              '<div><div class="label" data-f="co"></div><div class="bar"><i data-f="coBar"></i></div></div>' +
+            "</div>" +
+            '<button class="btn gold" type="button" data-f="play">▶ ASCULTĂ MOMENTUL</button>' +
+            '<div class="clips" data-f="clips"></div>' +
+            '<div class="label note" data-f="note" hidden></div>' +
+          "</div>" +
+        "</article>"
+      );
+      card.querySelector(".hook-head").addEventListener("click", function () { card.classList.toggle("closed"); });
+      card.querySelector('[data-f="play"]').addEventListener("click", function () { togglePlay(card, key); });
+      $("hooks").appendChild(card);
+      state.hookEls[key] = card;
+      // apar pe rând, la 120 ms
+      var n = Object.keys(state.hookEls).length - 1;
+      setTimeout(function () { card.classList.add("in"); countUp(card.querySelector('[data-f="score"]'), h.score); }, reduced ? 0 : 60 + n * 120);
+    }
+    var f = function (n) { return card.querySelector('[data-f="' + n + '"]'); };
+    card._hook = h;
+    f("label").textContent = h.label || h.type || "Moment";
+    var meta = mmss(h.start) + " — " + mmss(h.end);
+    if (h.bars) meta += " · " + h.bars + " MĂSURI";
+    if (h.suggested) meta += " · RECOMANDAT: " + String(h.suggested).toUpperCase();
+    f("meta").textContent = meta;
+    f("reason").textContent = h.reason ? h.reason.charAt(0).toUpperCase() + h.reason.slice(1) + "." : "";
+    if (card._counted) f("score").textContent = num(h.score);
+    f("rep").textContent = "REPETIȚIE · " + num(h.repetition);
+    f("en").textContent = "ENERGIE · " + num(h.energy);
+    f("co").textContent = "INTRARE · " + num(h.contrast);
+    f("repBar").style.width = (Number(h.repetition) || 0) * 10 + "%";
+    f("enBar").style.width = (Number(h.energy) || 0) * 10 + "%";
+    f("coBar").style.width = (Number(h.contrast) || 0) * 10 + "%";
+
+    var clips = (job.clips || []).filter(function (c) { return c.hook_index === key; });
+    clips.forEach(function (c) { renderClip(job, c, f("clips")); });
+    var note = f("note");
+    if (clips.length) {
+      note.hidden = false;
+      note.innerHTML = (job.captions_source === "api" ? "TEXT PROPUS DE AI · " : "") +
+        "<b>PE TIKTOK: ALEGE SUNETUL OFICIAL AL PIESEI, DACĂ EXISTĂ</b>";
+    }
+  }
+
+  function countUp(node, value) {
+    var card = node.closest(".hook"), target = Number(value) || 0;
+    card._counted = true;
+    if (reduced) { node.textContent = num(target); return; }
+    var t0 = performance.now();
+    (function tick(t) {
+      var k = Math.min(1, (t - t0) / 600);
+      node.textContent = num(target * (1 - Math.pow(1 - k, 3)));
+      if (k < 1) requestAnimationFrame(tick);
+      else node.textContent = num(card._hook ? card._hook.score : target);
+    })(t0);
+  }
+
+  var TEMPLATE_NAMES = { karaoke: "Karaoke", pov: "POV", beatcut: "Beatcut" };
+
+  function renderClip(job, c, box) {
+    var old = state.clipEls[c.id];
+    var sig = c.status + "|" + c.file + "|" + c.caption;
+    if (old && old._sig === sig) return;
+    var name = TEMPLATE_NAMES[c.template] || c.template || "Clip";
+    var frame;
+    if (c.status === "ok") {
+      frame = '<video controls playsinline preload="metadata" src="' + esc(url(c.file)) + '"></video>' +
+              '<div class="ph" hidden>fișierul nu a putut fi încărcat</div>';
+    } else if (c.status === "error") {
+      frame = '<div class="ph">' + esc(c.error || "clipul nu a putut fi generat") + "</div>";
+    } else {
+      frame = '<div class="ph pending">se generează…</div>';
+    }
+    var node = el(
+      '<div class="clip">' +
+        '<div class="frame"><span class="badge">' + esc(name) + "</span>" + frame + "</div>" +
+        '<div class="info"><h4>' + esc(name) + '</h4><div class="cap">' + esc(c.caption || "") + "</div>" +
+          '<div class="acts">' +
+            '<button class="btn" type="button" data-copy>COPIAZĂ</button>' +
+            '<a class="btn' + (c.status === "ok" ? "" : " off") + '" href="' + esc(url(c.file)) + '" download>DESCARCĂ</a>' +
+          "</div>" +
+        "</div>" +
+      "</div>"
+    );
+    node._sig = sig;
+    var v = node.querySelector("video");
+    if (v) v.addEventListener("error", function () { v.hidden = true; node.querySelector(".ph").hidden = false; });
+    node.querySelector("[data-copy]").addEventListener("click", function (e) {
+      var tags = (state.job && state.job.hashtags || []).join(" ");
+      copy((c.caption || "") + (tags ? "\n\n" + tags : ""), e.currentTarget);
+    });
+    if (old) box.replaceChild(node, old); else box.appendChild(node);
+    state.clipEls[c.id] = node;
+  }
+
+  // ---------- COPIAZĂ (merge și pe http://) ----------
+  function copy(text, btn) {
+    var done = function () {
+      btn.textContent = "COPIAT ✓";
+      setTimeout(function () { btn.textContent = "COPIAZĂ"; }, 1600);
+    };
+    if (navigator.clipboard && window.isSecureContext) {
+      navigator.clipboard.writeText(text).then(done, function () { legacy(); });
+    } else legacy();
+    function legacy() {
+      var ta = document.createElement("textarea");
+      ta.value = text; ta.setAttribute("readonly", "");
+      ta.style.position = "fixed"; ta.style.opacity = "0"; ta.style.top = "0";
+      document.body.appendChild(ta); ta.select();
+      try { document.execCommand("copy"); done(); } catch (e) { btn.textContent = "NU S-A COPIAT"; }
+      document.body.removeChild(ta);
+    }
+  }
+
+  // ---------- ▶ ASCULTĂ MOMENTUL ----------
+  var player = new Audio(), playing = null;
+  player.preload = "none";
+  function stopPlay() {
+    player.pause();
+    if (playing) playing.querySelector('[data-f="play"]').textContent = "▶ ASCULTĂ MOMENTUL";
+    playing = null;
+  }
+  player.addEventListener("timeupdate", function () {
+    if (playing && player.currentTime >= playing._hook.end) stopPlay();
+  });
+  player.addEventListener("ended", stopPlay);
+  function togglePlay(card) {
+    if (playing === card) return stopPlay();
+    stopPlay();
+    var src = url(state.job && state.job.song);
+    if (!src) return;
+    if (player.getAttribute("src") !== src) player.src = src;
+    var h = card._hook, start = function () {
+      player.currentTime = h.start;
+      player.play().catch(function () { stopPlay(); });
+    };
+    playing = card;
+    card.querySelector('[data-f="play"]').textContent = "■ OPREȘTE";
+    if (player.readyState >= 1) start(); else player.addEventListener("loadedmetadata", start, { once: true }), player.load();
+  }
+
+  // ---------- serverul ----------
+  var pollTimer = null;
+  function poll(id) {
+    clearTimeout(pollTimer);
+    fetch("/jobs/" + encodeURIComponent(id), { cache: "no-store" })
+      .then(function (r) {
+        if (r.status === 404) throw { fatal: "Jobul nu există." };
+        if (!r.ok) throw { retry: true };
+        return r.json();
+      })
+      .then(function (job) {
+        render(job);
+        var step = job.status && job.status.step;
+        if (step !== "done" && step !== "error") pollTimer = setTimeout(function () { poll(id); }, 1000);
+      })
+      .catch(function (err) {
+        if (err && err.fatal) { busy(false); formMsg(err.fatal); setLiquid(null, false); return; }
+        pollTimer = setTimeout(function () { poll(id); }, 2000);
+      });
+  }
+
+  // ---------- ?demo=1 ----------
+  function startDemo() {
+    $("demoTag").hidden = false;
+    $("secForm").hidden = true;
+    fetch("/demo", { cache: "no-store" })
+      .then(function (r) { if (!r.ok) throw new Error(); return r.json(); })
+      .then(render)
+      .catch(function () { $("secForm").hidden = false; formMsg("Rezultatul demo nu e disponibil (lipsește backup/demo1)."); });
+  }
+
+  // ---------- ?fake=1: fără server, progres simulat în 10 secunde ----------
+  function startFake() {
+    resetResults();
+    fetch("/fake_job.json", { cache: "no-store" })
+      .then(function (r) { return r.json(); })
+      .then(function (base) {
+        var t0 = performance.now(), D = 10000;
+        (function frame() {
+          var p = Math.min(100, (performance.now() - t0) / D * 100);
+          var job = JSON.parse(JSON.stringify(base));
+          var step = p >= 100 ? "done" : p < 15 ? "hooks" : p < 40 ? "lyrics" : p < 50 ? "captions" : "render";
+          var total = job.clips.length, ready = Math.floor((p - 50) / 50 * total);
+          job.status = { step: step, percent: Math.round(p), simulated: [],
+            text: { hooks: "Se caută momentele", lyrics: "Se transcriu versurile hook-urilor", captions: "Se scriu caption-urile",
+                    render: "Se generează clipul " + Math.min(total, ready + 1) + " din " + total, done: "Gata: " + total + " clipuri generate" }[step] };
+          if (p < 12) job.hooks = [];
+          if (p < 50) job.clips = [];
+          else job.clips.forEach(function (c, i) { if (i >= ready && step !== "done") c.status = "pending"; });
+          render(job);
+          if (p < 100) setTimeout(frame, 250);
+        })();
+      })
+      .catch(function () { formMsg("Nu pot citi /fake_job.json."); });
+  }
+
+  // ---------- pornirea ----------
+  setLiquid(null, false);
+  if (MODE === "demo") startDemo();
+  else if (MODE === "fake") startFake();
+  else if (params.get("job")) { busy(true); poll(params.get("job")); }
+})();
+</script>
+</body>
+</html>
