@@ -111,6 +111,20 @@ section { margin-top: 56px; }
 .clip .acts .btn { padding: 8px 12px; font-size: 10px; }
 .note { margin-top: 14px; font-size: 10px; }
 
+/* erorile */
+.err { background: var(--card2); border: 1px solid var(--line2); border-left: 3px solid var(--text); border-radius: 12px; padding: 14px 16px; margin-top: 12px; }
+.err h5 { font-size: 15px; font-weight: 700; margin: 6px 0 8px; }
+.err p { color: var(--muted); font-size: 13px; line-height: 1.5; margin: 4px 0 0; }
+.err p b, .help b { color: var(--text); font-weight: 600; }
+.err code, .help code { font-family: var(--mono); font-size: 12px; color: var(--text); background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 1px 5px; }
+.clip .ph small { display: block; margin-top: 8px; text-transform: none; letter-spacing: 0; font-family: var(--sans); font-size: 12px; line-height: 1.4; }
+.help summary { cursor: pointer; list-style: none; }
+.help summary::-webkit-details-marker { display: none; }
+.help-item { border-top: 1px solid var(--line); padding: 14px 0; }
+.help-item:first-of-type { margin-top: 16px; }
+.help-item h5 { font-size: 14px; margin: 4px 0 6px; }
+.help-item p { color: var(--muted); font-size: 13px; line-height: 1.5; margin: 2px 0; }
+
 /* jos */
 .foot { display: flex; justify-content: space-between; align-items: center; gap: 16px; flex-wrap: wrap; margin-top: 40px; }
 
@@ -206,6 +220,7 @@ section { margin-top: 56px; }
     <div class="segs"><div class="seg"><i></i></div><div class="seg"><i></i></div><div class="seg"><i></i></div><div class="seg"><i></i></div></div>
     <div class="steps" id="steps"></div>
     <div class="label" id="simulated" style="margin-top:8px" hidden></div>
+    <div id="jobErr"></div>
   </section>
 
   <!-- 03 · MOMENTELE -->
@@ -216,6 +231,14 @@ section { margin-top: 56px; }
       <a class="btn gold big off" id="zip" href="#">⬇ DESCARCĂ TOT · ZIP</a>
       <div class="label" id="footInfo"></div>
     </div>
+  </section>
+
+  <!-- ce înseamnă fiecare eroare -->
+  <section>
+    <details class="card help" id="help">
+      <summary class="label">? · <b>CE ÎNSEAMNĂ ERORILE</b> · apasă pentru listă</summary>
+      <div id="helpList"></div>
+    </details>
   </section>
 
 </div>
@@ -254,6 +277,109 @@ section { margin-top: 56px; }
   }
   function num(x) { return (Math.round((Number(x) || 0) * 10) / 10).toFixed(1); }
   function el(html) { var t = document.createElement("template"); t.innerHTML = html.trim(); return t.content.firstChild; }
+
+  // ---------- erorile: ce înseamnă și ce faci ----------
+  // `m` = bucată din mesajul trimis de server / pipeline (sau un cod intern NET, HTTP500 ...).
+  // În `fix`, {job} se înlocuiește cu id-ul jobului.
+  var LOG = "<code>outputs/{job}/error.log</code>";
+  var ERRORS = [
+    { m: "NET", cat: "CONEXIUNE", title: "Serverul nu răspunde",
+      what: "Pagina nu poate vorbi cu serverul HookLab: serverul e oprit, s-a blocat sau adresa e greșită.",
+      fix: "Verifică terminalul în care rulează <code>uvicorn app.server:app --port 8000</code>. Dacă e oprit, pornește-l din nou și dă refresh. Pe telefon, verifică dacă e conectat la hotspot-ul laptopului." },
+    { m: "LOST", cat: "CONEXIUNE", title: "Conexiunea cu serverul s-a pierdut",
+      what: "Jobul a pornit, dar pagina nu mai primește progresul. Pagina reîncearcă singură la 2 secunde.",
+      fix: "Dacă nu revine în câteva secunde, verifică terminalul serverului. După ce repornește, pagina continuă singură cu același job (adresa conține <code>?job=</code>)." },
+    { m: "Alege un fișier mp3", cat: "FORMULAR", title: "Nu ai ales piesa",
+      what: "Formularul a fost trimis fără fișierul mp3.",
+      fix: "Apasă pe zona punctată sau trage fișierul .mp3 în ea, apoi „Generează”." },
+    { m: "trebuie să fie .mp3", cat: "FORMULAR", title: "Fișierul nu e mp3",
+      what: "Aplicația primește doar fișiere .mp3 (nu .wav, .m4a, .flac).",
+      fix: "Exportă sau convertește piesa în mp3 și încearcă din nou." },
+    { m: "Fișierul mp3 e prea mare", cat: "FORMULAR", title: "Piesa e prea mare",
+      what: "Limita e 50 MB. O piesă normală în mp3 are 5–12 MB.",
+      fix: "Exportă piesa ca mp3 la 192 sau 320 kbps." },
+    { m: "Fișierul mp3 e gol", cat: "FORMULAR", title: "Fișierul mp3 e gol",
+      what: "Fișierul are 0 octeți: descărcarea sau copierea nu s-a terminat.",
+      fix: "Copiază sau descarcă din nou piesa și verifică dacă pornește în player." },
+    { m: "versuri trebuie să fie .txt", cat: "FORMULAR", title: "Versurile nu sunt în .txt",
+      what: "Fișierul de versuri trebuie să fie text simplu (.txt), nu .docx sau .pdf.",
+      fix: "Copiază versurile în Notepad și salvează ca .txt (UTF-8). Sau lasă câmpul gol: e opțional." },
+    { m: "versuri e prea mare", cat: "FORMULAR", title: "Fișierul de versuri e prea mare",
+      what: "Fișierul .txt depășește 50 MB, deci nu conține doar versuri.",
+      fix: "Alege fișierul corect sau lasă câmpul gol." },
+    { m: "Limba trebuie", cat: "FORMULAR", title: "Limbă necunoscută",
+      what: "Pagina a trimis o limbă pe care serverul nu o știe: pagina și serverul au versiuni diferite.",
+      fix: "Fă Pull în GitHub Desktop, repornește serverul și dă refresh cu Ctrl+F5." },
+    { m: "Vibe-ul ales nu există", cat: "FORMULAR", title: "Vibe necunoscut",
+      what: "Pagina a trimis un vibe pe care serverul nu îl știe: pagina și serverul au versiuni diferite.",
+      fix: "Fă Pull în GitHub Desktop, repornește serverul și dă refresh cu Ctrl+F5." },
+    { m: "Se lucrează deja", cat: "OCUPAT · 409", title: "Se lucrează deja la o piesă",
+      what: "Serverul face o singură piesă odată, iar altă piesă e încă în lucru (poate din alt tab sau de pe alt telefon).",
+      fix: "Așteaptă să se termine. Dacă e blocat de mult, oprește serverul (Ctrl+C) și pornește-l din nou." },
+    { m: "Jobul nu există", cat: "JOB · 404", title: "Jobul nu există",
+      what: "Adresa conține un <code>?job=</code> vechi, sau folderul lui din <code>outputs/</code> a fost șters.",
+      fix: "Deschide pagina fără <code>?job=...</code> în adresă (doar <code>http://localhost:8000</code>) și urcă piesa din nou." },
+    { m: "Jobul se actualizează", cat: "JOB · 503", title: "Jobul se actualizează",
+      what: "Serverul scria exact atunci în <code>job.json</code>. E normal pe Windows și trece singur.",
+      fix: "Nimic: pagina reîncearcă automat." },
+    { m: "prea scurtă", cat: "PIESA", title: "Piesa e prea scurtă",
+      what: "Piesa are sub 30 de secunde, deci nu încap 3 momente de 8–20 de secunde.",
+      fix: "Folosește piesa întreagă, nu un fragment." },
+    { m: "Nu am putut analiza piesa", cat: "PAS 1 · MOMENTE", title: "Analiza piesei a eșuat",
+      what: "<code>hooks.py</code> (căutarea momentelor) a dat eroare: mp3-ul e stricat, sau pe laptop lipsesc pachetele (librosa).",
+      fix: "Încearcă alt mp3. Eroarea completă e în " + LOG + ". Spune-i lui Nicola." },
+    { m: "Nu am putut transcrie versurile", cat: "PAS 2 · VERSURI", title: "Transcrierea versurilor a eșuat",
+      what: "<code>lyrics.py</code> (Whisper) a dat eroare: modelul nu s-a descărcat, placa video nu are memorie liberă sau lipsesc pachetele.",
+      fix: "Închide alte programe care folosesc placa video și încearcă din nou. Eroarea completă e în " + LOG + ". Spune-i lui Claudiu." },
+    { m: "Nu am putut scrie textele", cat: "PAS 3 · TEXTE", title: "Scrierea textelor a eșuat",
+      what: "<code>captions.py</code> a dat o eroare neprevăzută. Lipsa internetului sau a cheii NU duce aici (atunci se folosesc textele de rezervă).",
+      fix: "Eroarea completă e în " + LOG + ". Spune-i lui Sorin." },
+    { m: "Eroare la generarea clipurilor", cat: "PAS 4 · CLIPURI", title: "Generarea clipurilor a eșuat",
+      what: "Pasul de clipuri s-a oprit cu totul: de obicei lipsește ffmpeg, lipsesc fundalurile din <code>assets/backgrounds/</code> sau fonturile din <code>assets/fonts/</code>.",
+      fix: "Verifică în terminal comanda <code>ffmpeg -version</code> și folderele din <code>assets/</code>. Eroarea completă e în " + LOG + ". Spune-i lui Nicola." },
+    { m: "A apărut o eroare", cat: "NECUNOSCUT", title: "Eroare neprevăzută",
+      what: "Pipeline-ul s-a oprit într-un loc fără mesaj special.",
+      fix: "Eroarea completă e în " + LOG + ". Spune-i lui Eduard." },
+    { m: "CLIP", cat: "CLIP", title: "Un clip nu a reușit",
+      what: "Doar clipul acesta a eșuat (ffmpeg a dat eroare sau clipul nu a trecut verificarea: 1080×1920, 8–20 s, cu sunet). Celelalte clipuri merg mai departe.",
+      fix: "Descarcă restul clipurilor. Detaliile sunt în " + LOG + "." },
+    { m: "VIDEO", cat: "CLIP", title: "Fișierul video nu se încarcă",
+      what: "Clipul apare în job, dar fișierul .mp4 nu există pe disc. În modul <code>?fake=1</code> e normal: datele de test nu au clipuri reale.",
+      fix: "Pentru clipuri reale, urcă o piesă fără <code>?fake=1</code> în adresă." },
+    { m: "Nu există încă un rezultat salvat", cat: "DEMO", title: "Nu există rezultatul demo",
+      what: "<code>?demo=1</code> arată un job salvat dinainte, dar folderul <code>backup/demo1/</code> lipsește sau nu are <code>job.json</code>.",
+      fix: "Copiază un folder reușit din <code>outputs/&lt;id&gt;/</code> în <code>backup/demo1/</code>, sau deschide pagina fără <code>?demo=1</code>." },
+    { m: "FAKE", cat: "PROBĂ", title: "Datele de test nu se pot citi",
+      what: "<code>?fake=1</code> citește <code>/fake_job.json</code>, dar serverul nu l-a dat.",
+      fix: "Verifică dacă <code>fake_job.json</code> e în folderul proiectului și dacă serverul e pornit." },
+    { m: "HTTP", cat: "SERVER", title: "Eroare internă a serverului",
+      what: "Serverul a răspuns cu o eroare pe care nu o explică (de obicei 500: o excepție în cod).",
+      fix: "Uită-te în terminalul în care rulează uvicorn: acolo e eroarea completă. Spune-i lui Eduard." },
+    { m: "SIMULATED", cat: "INFO, NU E EROARE", title: "SIMULAT (din fake_job.json)",
+      what: "Unul dintre module (de exemplu <code>lyrics</code>) nu e încă gata, așa că pasul lui folosește datele de test. Restul e real.",
+      fix: "Nimic: dispare când modulul e gata. Rezultatul nu e final cât timp apare." }
+  ];
+
+  function findError(msg) {
+    msg = String(msg || "");
+    for (var i = 0; i < ERRORS.length; i++) if (msg === ERRORS[i].m || msg.indexOf(ERRORS[i].m) >= 0) return ERRORS[i];
+    return null;
+  }
+  function errorHtml(msg, jobId, code) {
+    var e = findError(code || msg) || findError("HTTP");
+    var id = esc(jobId || "<id>");
+    return '<div class="err" role="alert"><div class="label">EROARE · ' + esc(e.cat) + "</div>" +
+      "<h5>" + esc(msg || e.title) + "</h5>" +
+      "<p><b>Ce înseamnă:</b> " + e.what.replace(/\{job\}/g, id) + "</p>" +
+      "<p><b>Ce poți face:</b> " + e.fix.replace(/\{job\}/g, id) + "</p></div>";
+  }
+  function buildHelp() {
+    $("helpList").innerHTML = ERRORS.map(function (e) {
+      return '<div class="help-item"><div class="label">' + esc(e.cat) + "</div><h5>" + esc(e.title) + "</h5>" +
+        "<p><b>Ce înseamnă:</b> " + e.what.replace(/\{job\}/g, "&lt;id&gt;") + "</p>" +
+        "<p><b>Ce poți face:</b> " + e.fix.replace(/\{job\}/g, "&lt;id&gt;") + "</p></div>";
+    }).join("");
+  }
 
   // ---------- logo: eprubeta se umple cu progresul ----------
   var liquid = document.querySelector("#logo .hl-liquid");
@@ -303,7 +429,7 @@ section { margin-top: 56px; }
     b.disabled = on;
     b.textContent = on ? "SE GENEREAZĂ…" : "GENEREAZĂ";
   }
-  function formMsg(t) { $("formMsg").textContent = t || ""; }
+  function formMsg(t, code) { $("formMsg").innerHTML = t ? errorHtml(t, null, code) : ""; }
 
   $("form").addEventListener("submit", function (e) {
     e.preventDefault();
@@ -318,7 +444,11 @@ section { margin-top: 56px; }
     fetch("/jobs", { method: "POST", body: new FormData($("form")) })
       .then(function (r) {
         return r.json().catch(function () { return {}; }).then(function (d) {
-          if (!r.ok) throw new Error(d.detail || "Serverul a răspuns cu eroare (" + r.status + ").");
+          if (!r.ok) {
+            var e = new Error(d.detail || "Serverul a răspuns cu eroare (" + r.status + ").");
+            e.code = d.detail ? null : "HTTP";
+            throw e;
+          }
           return d;
         });
       })
@@ -330,7 +460,8 @@ section { margin-top: 56px; }
       })
       .catch(function (err) {
         busy(false);
-        formMsg(err.message === "Failed to fetch" ? "Serverul nu răspunde. E pornit?" : err.message);
+        if (err instanceof TypeError) formMsg("Serverul nu răspunde. E pornit?", "NET");
+        else formMsg(err.message, err.code);
       });
   });
 
@@ -339,6 +470,7 @@ section { margin-top: 56px; }
 
   function resetResults() {
     $("hooks").innerHTML = "";
+    $("jobErr").innerHTML = ""; fails = 0;
     state.hookEls = {}; state.clipEls = {};
     $("secHooks").hidden = true; $("foot").hidden = true;
   }
@@ -366,7 +498,9 @@ section { margin-top: 56px; }
     $("steps").innerHTML = html;
     var sim = st.simulated || [];
     $("simulated").hidden = !sim.length;
-    $("simulated").textContent = sim.length ? "SIMULAT (din fake_job.json): " + sim.join(", ") : "";
+    $("simulated").innerHTML = sim.length ? "SIMULAT (din fake_job.json): " + esc(sim.join(", ")) +
+      ' · <a href="#help" data-help>ce înseamnă?</a>' : "";
+    $("jobErr").innerHTML = step === "error" ? errorHtml(st.text, job.job_id) : "";
 
     // hook-uri
     var hooks = job.hooks || [];
@@ -468,9 +602,13 @@ section { margin-top: 56px; }
     var frame;
     if (c.status === "ok") {
       frame = '<video controls playsinline preload="metadata" src="' + esc(url(c.file)) + '"></video>' +
-              '<div class="ph" hidden>fișierul nu a putut fi încărcat</div>';
+              '<div class="ph" hidden><div>fișierul video nu se încarcă<small>' +
+              (MODE === "fake" ? "Normal în modul ?fake=1: datele de test nu au clipuri reale." :
+                "Fișierul .mp4 lipsește de pe disc.") + "</small></div></div>";
     } else if (c.status === "error") {
-      frame = '<div class="ph">' + esc(c.error || "clipul nu a putut fi generat") + "</div>";
+      frame = '<div class="ph"><div>' + esc(c.error || "clipul nu a putut fi generat") +
+              "<small>Doar acest clip a eșuat, celelalte merg. Detalii în outputs/" + esc(job.job_id) +
+              '/error.log · <a href="#help" data-help>ce înseamnă?</a></small></div></div>';
     } else {
       frame = '<div class="ph pending">se generează…</div>';
     }
@@ -543,22 +681,36 @@ section { margin-top: 56px; }
   }
 
   // ---------- serverul ----------
-  var pollTimer = null;
+  var pollTimer = null, fails = 0;
   function poll(id) {
     clearTimeout(pollTimer);
     fetch("/jobs/" + encodeURIComponent(id), { cache: "no-store" })
       .then(function (r) {
         if (r.status === 404) throw { fatal: "Jobul nu există." };
-        if (!r.ok) throw { retry: true };
+        if (r.status === 503) throw { retry: true };
+        if (!r.ok) throw { status: r.status };
         return r.json();
       })
       .then(function (job) {
+        fails = 0;
         render(job);
         var step = job.status && job.status.step;
         if (step !== "done" && step !== "error") pollTimer = setTimeout(function () { poll(id); }, 1000);
       })
       .catch(function (err) {
-        if (err && err.fatal) { busy(false); formMsg(err.fatal); setLiquid(null, false); return; }
+        if (err && err.fatal) {
+          busy(false); setLiquid(null, false);
+          $("secProgress").hidden = false;
+          $("jobErr").innerHTML = errorHtml(err.fatal, id);
+          return;
+        }
+        // după 3 încercări ratate la rând, spune ce se întâmplă (și reîncearcă mai departe)
+        if (!(err && err.retry) && ++fails >= 3) {
+          $("secProgress").hidden = false;
+          $("jobErr").innerHTML = err && err.status
+            ? errorHtml("Serverul a răspuns cu eroare (" + err.status + ").", id, "HTTP")
+            : errorHtml("Conexiunea cu serverul s-a pierdut.", id, "LOST");
+        }
         pollTimer = setTimeout(function () { poll(id); }, 2000);
       });
   }
@@ -568,9 +720,18 @@ section { margin-top: 56px; }
     $("demoTag").hidden = false;
     $("secForm").hidden = true;
     fetch("/demo", { cache: "no-store" })
-      .then(function (r) { if (!r.ok) throw new Error(); return r.json(); })
+      .then(function (r) {
+        return r.json().catch(function () { return {}; }).then(function (d) {
+          if (!r.ok) { var e = new Error(d.detail || "Serverul a răspuns cu eroare (" + r.status + ")."); e.code = d.detail ? null : "HTTP"; throw e; }
+          return d;
+        });
+      })
       .then(render)
-      .catch(function () { $("secForm").hidden = false; formMsg("Rezultatul demo nu e disponibil (lipsește backup/demo1)."); });
+      .catch(function (err) {
+        $("secForm").hidden = false;
+        if (err instanceof TypeError) formMsg("Serverul nu răspunde. E pornit?", "NET");
+        else formMsg(err.message, err.code);
+      });
   }
 
   // ---------- ?fake=1: fără server, progres simulat în 10 secunde ----------
@@ -595,10 +756,20 @@ section { margin-top: 56px; }
           if (p < 100) setTimeout(frame, 250);
         })();
       })
-      .catch(function () { formMsg("Nu pot citi /fake_job.json."); });
+      .catch(function () { formMsg("Nu pot citi /fake_job.json.", "FAKE"); });
   }
 
+  // linkurile „ce înseamnă?” deschid lista de erori
+  document.addEventListener("click", function (e) {
+    var a = e.target.closest && e.target.closest("[data-help]");
+    if (!a) return;
+    e.preventDefault();
+    $("help").open = true;
+    $("help").scrollIntoView({ behavior: reduced ? "auto" : "smooth", block: "start" });
+  });
+
   // ---------- pornirea ----------
+  buildHelp();
   setLiquid(null, false);
   if (MODE === "demo") startDemo();
   else if (MODE === "fake") startFake();
