@@ -1,6 +1,7 @@
 """Detect and rank musical excerpts for Hooklab."""
 
 import argparse
+import json
 from pathlib import Path
 from time import perf_counter
 
@@ -212,6 +213,46 @@ def find_hooks(mp3_path):
     return result
 
 
+def refine_hooks(hooks, words_by_hook, downbeats):
+    """Align clip starts to downbeats and retain complete timed words."""
+    refined = []
+    for index, hook in enumerate(hooks):
+        words = words_by_hook[index] if index < len(words_by_hook) else []
+        start = hook["start"]
+        end = hook["end"]
+        if any(word["start"] < start < word["end"] for word in words):
+            previous = max((beat for beat in downbeats if beat < start), default=None)
+            if previous is not None:
+                start = previous
+                end = start + hook["duration"]
+        selected = [
+            {**word, "start": round(word["start"], 2), "end": round(word["end"], 2)}
+            for word in words
+            if word["start"] >= start and word["end"] <= end + 1e-8
+        ]
+        refined.append({
+            **hook,
+            "start": round(start, 2),
+            "end": round(end, 2),
+            "duration": round(hook["duration"], 2),
+            "words": selected,
+            "has_vocals": len(selected) >= 4,
+        })
+    return refined
+
+
+def _check_fixture():
+    fixture_path = Path(__file__).resolve().parents[1] / "fake_job.json"
+    fixture = json.loads(fixture_path.read_text(encoding="utf-8"))
+    hooks = fixture["hooks"]
+    words = [hook.get("words", []) for hook in hooks]
+    for hook in refine_hooks(hooks, words, fixture["downbeats"]):
+        if not all(hook["start"] <= w["start"] <= w["end"] <= hook["end"]
+                   for w in hook["words"]):
+            raise ValueError(f'Cuvinte în afara intervalului pentru {hook["label"]}.')
+        print(f'{hook["label"]}: {len(hook["words"])} cuvinte; voce: {hook["has_vocals"]}')
+
+
 def _time_label(seconds):
     minutes, remainder = divmod(int(seconds), 60)
     return f"{minutes}:{remainder:02d}"
@@ -219,8 +260,15 @@ def _time_label(seconds):
 
 def _main():
     parser = argparse.ArgumentParser(description="Găsește hook-urile unei piese.")
-    parser.add_argument("mp3", type=Path)
+    parser.add_argument("mp3", type=Path, nargs="?")
+    parser.add_argument("--check-refine", action="store_true", help="Verifică versurile din fake_job.json.")
     args = parser.parse_args()
+    if args.check_refine:
+        _check_fixture()
+    if args.mp3 is None:
+        if args.check_refine:
+            return
+        parser.error("Indică o piesă sau folosește --check-refine.")
     started = perf_counter()
     result, similarities = _analyse(args.mp3)
     for hook in result["hooks"]:

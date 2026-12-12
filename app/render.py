@@ -127,10 +127,12 @@ def render_clip(job, hook_index, template, out_path, backgrounds, text=None):
         return beatcut.render_beatcut(job, hook_index, out_path, backgrounds, text)
     if template not in TEMPLATES:
         raise ValueError(f"Șablon necunoscut: {template}")
+    hook = job["hooks"][hook_index]
+    if template == "karaoke" and hook.get("has_vocals") is False:
+        raise ValueError("Hook fără voce, folosiți POV.")
     if not backgrounds:
         raise ValueError("Lipsește fundalul video pentru karaoke.")
 
-    hook = job["hooks"][hook_index]
     start = float(hook["start"])
     duration = float(hook["duration"])
     if not 8 <= duration <= 20:
