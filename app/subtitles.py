@@ -72,8 +72,16 @@ def estimate_sections(words, review, duration):
 def clip_review(review, start, end):
     if end <= start:
         return []
-    return [{"start": max(r["start"], start), "end": min(r["end"], end)}
-            for r in review if r["start"] < end and r["end"] > start]
+    clipped = []
+    for interval in review:
+        if interval["start"] >= end or interval["end"] <= start:
+            continue
+        left, right = max(interval["start"], start), min(interval["end"], end)
+        record = {"start": left, "end": right}
+        if interval.get("suggestion") and left == interval["start"] and right == interval["end"]:
+            record["suggestion"] = interval["suggestion"]
+        clipped.append(record)
+    return clipped
 
 
 def unresolved_review(review, words):
@@ -81,6 +89,9 @@ def unresolved_review(review, words):
     for interval in review:
         cursor = interval["start"]
         end = interval["end"]
+        if interval.get("suggestion") and not any(word["start"] < end and word["end"] > cursor for word in words):
+            remaining.append(dict(interval))
+            continue
         for word in words:
             if word["end"] <= cursor:
                 continue

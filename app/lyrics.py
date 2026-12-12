@@ -14,8 +14,9 @@ SAMPLE_RATE = 16000
 PAD_BEFORE = 4.0
 PAD_AFTER = 2.0
 MIN_PROB = 0.3
+VOCAL_VAD = {"threshold": .30, "speech_pad_ms": 700}
 MIN_MATCH = 0.4  # sub acest scor, bucata din versuri nu se folosește
-TRANSCRIPT_VERSION = 5
+TRANSCRIPT_VERSION = 6
 
 _model = None
 
@@ -213,6 +214,56 @@ def _retry_unclear(model, audio, language, words, review, duration):
     return words, unresolved_review(review, words)
 
 
+def _long_gaps(words, duration):
+    start = 0.0
+    for word in words:
+        if word["start"] - start >= 7:
+            yield start, word["start"]
+        start = max(start, word["end"])
+    if duration - start >= 7:
+        yield start, duration
+
+
+def _suggest_missed_lines(model, audio, language, words, duration, hooks):
+    """Offer plausible lyrics from long gaps for listening; never auto-use them for karaoke."""
+    import numpy as np
+
+    windows = []
+    for left, right in _long_gaps(words, duration):
+        while right - left >= 7:
+            end = min(right, left + 27)
+            windows.append((left, end))
+            left = end - 2 if end < right else end
+    windows.sort(key=lambda span: (
+        not any(hook["start"] < span[1] and hook["end"] > span[0] for hook in hooks),
+        -(span[1] - span[0]), span[0],
+    ))
+    results = []
+    for start, end in windows[:6]:
+        chunk = audio[int(start * SAMPLE_RATE):int(end * SAMPLE_RATE)]
+        if len(chunk) == 0 or float(np.sqrt(np.mean(np.square(chunk, dtype=np.float64)))) < .008:
+            continue
+        try:
+            segments, _ = model.transcribe(chunk, language=language, word_timestamps=True,
+                                           vad_filter=False, beam_size=3, temperature=0,
+                                           condition_on_previous_text=False)
+            for segment in segments:
+                if segment.avg_logprob < -.8 or segment.compression_ratio > 2.2:
+                    continue
+                recovered, _ = _timed_segments([segment], start, end, min_probability=.55)
+                if len(recovered) < 3 or len({_norm(word["word"]) for word in recovered}) < 3:
+                    continue
+                left, right = recovered[0]["start"], recovered[-1]["end"]
+                if any(old["start"] < right and old["end"] > left for old in results):
+                    continue
+                results.append({"start": left, "end": right,
+                                "suggestion": " ".join(word["word"] for word in recovered)})
+        except RuntimeError as error:
+            print("Reverificarea pasajelor lungi a eșuat:", type(error).__name__, file=sys.stderr)
+            break
+    return sorted(results, key=lambda span: span["start"])
+
+
 def get_words(mp3_path, out_dir, hooks, language="auto", lyrics_txt=None):
     os.makedirs(out_dir, exist_ok=True)
     cache = os.path.join(out_dir, "words.json")
@@ -247,7 +298,8 @@ def get_words(mp3_path, out_dir, hooks, language="auto", lyrics_txt=None):
     reference = _read_lyrics(lyrics_txt) if lyrics_txt else []
 
     segments, info = model.transcribe(audio, language=lang, word_timestamps=True,
-                                      vad_filter=True, condition_on_previous_text=False)
+                                      vad_filter=True, vad_parameters=VOCAL_VAD,
+                                      language_detection_segments=4, condition_on_previous_text=False)
     words, review = _timed_segments(segments, 0.0, total)
     lang = lang or info.language
     windows = [(max(0.0, h["start"] - PAD_BEFORE), min(total, h["end"] + PAD_AFTER)) for h in hooks]
@@ -255,7 +307,8 @@ def get_words(mp3_path, out_dir, hooks, language="auto", lyrics_txt=None):
         if _enough_words(words, hook):
             continue
         segments, _ = model.transcribe(audio[int(left * SAMPLE_RATE):int(right * SAMPLE_RATE)],
-                                       language=lang, word_timestamps=True, vad_filter=True)
+                                       language=lang, word_timestamps=True, vad_filter=True,
+                                       vad_parameters=VOCAL_VAD, condition_on_previous_text=False)
         local_words, local_review = _timed_segments(segments, left, right)
         if _enough_words(local_words, hook):
             start, end = hook["start"], hook["end"]
@@ -274,6 +327,9 @@ def get_words(mp3_path, out_dir, hooks, language="auto", lyrics_txt=None):
         else:
             merged.append(dict(interval))
     words, review = _retry_unclear(model, audio, lang, words, merged, total)
+    if not reference:
+        review = sorted(review + _suggest_missed_lines(model, audio, lang, words, total, hooks),
+                        key=lambda span: span["start"])
     reference_rows, tokens = align_reference(reference, words, total) if reference else ([], [])
     if tokens:
         words = _apply_lyrics(words, tokens, [_norm(token) for token in tokens])

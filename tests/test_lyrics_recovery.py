@@ -5,7 +5,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import numpy as np
-from app import lyrics
+from app import lyrics, subtitles
 
 
 def word(text, start, end):
@@ -36,6 +36,20 @@ class LyricsRecoveryTests(unittest.TestCase):
         audio[6*rate:10*rate] = .025
         recognized = [word("unu",.5,1), word("doi",3,3.4), word("trei",5.2,5.5), word("patru",10,10.4)]
         self.assertEqual(lyrics._suspected_gaps(audio, recognized), [{"start":1,"end":3}])
+
+    def test_long_gap_candidates_are_suggestions_and_are_not_accepted_as_words(self):
+        audio = np.full(30 * lyrics.SAMPLE_RATE, .02, dtype=np.float32)
+        words = [word("start", 1, 1.4), word("sfârșit", 20, 20.5)]
+        candidates = [SimpleNamespace(word=text, start=start, end=start+.3, probability=.9)
+                      for text, start in [("o", 3), ("linie", 3.4), ("posibilă", 3.8)]]
+        segment = SimpleNamespace(words=candidates, avg_logprob=-.5, compression_ratio=1.2)
+        model = SimpleNamespace(transcribe=lambda *args, **kwargs: ([segment], None))
+        results = lyrics._suggest_missed_lines(model, audio, "ro", words, 20.5, [])
+        self.assertEqual(len(words), 2)
+        self.assertEqual(results, [{"start": 4.4, "end": 5.5, "suggestion": "o linie posibilă"}])
+        self.assertEqual(subtitles.clip_review(results, 2, 8), results)
+        self.assertEqual(subtitles.unresolved_review(results, words), results)
+        self.assertEqual(subtitles.unresolved_review(results, [word("verificat", 4.4, 5.5)]), [])
 
     def test_automatic_gap_is_retried_and_only_confident_words_are_inserted(self):
         rate = lyrics.SAMPLE_RATE

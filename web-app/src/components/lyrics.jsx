@@ -99,7 +99,9 @@ function LyricRows({ words, review, duration, onEdit, listen }) {
         <button className="btn line-play" type="button" aria-label={`Ascultă rândul de la ${time(line.start)}`} onClick={() => listen(around(line,duration))}>{time(line.start)}</button>
         <div className="lyric-text">{line.parts.map((part,index) => <span key={index}>{index > 0 && " "}
           {part.unclear ? <mark><button type="button" aria-label={`Ascultă pasajul neclar și contextul de la ${time(part.start)}`} onClick={() => listen(around(part,duration))}>▶ Neclar</button>
-            {onEdit && <button type="button" onClick={() => onEdit(part,"")}>Corectează pasajul</button>}</mark> : part.word}
+            {part.suggestion && <span className="lyric-suggestion">{part.suggestion}</span>}
+            {onEdit && <button type="button" onClick={() => onEdit(part,part.suggestion || "")}>
+              {part.suggestion ? "Verifică propunerea" : "Corectează pasajul"}</button>}</mark> : part.word}
         </span>)}</div>
         {onEdit && known.length > 0 && <button className="btn line-edit" type="button" onClick={() => onEdit({start:known[0].start,end:known.at(-1).end},known.map(w=>w.word).join(" "))}>Editează rândul</button>}
       </li>

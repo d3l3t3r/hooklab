@@ -545,7 +545,9 @@ def _step_lyrics(job, fake):
         ranges = review_by_hook[i] if i < len(review_by_hook) else []
         hook["lyrics_review"] = [
             {"start": round(max(r["start"], hook["start"]), 2),
-             "end": round(min(r["end"], hook["end"]), 2)}
+             "end": round(min(r["end"], hook["end"]), 2),
+             **({"suggestion": r["suggestion"]} if r.get("suggestion")
+                and hook["start"] <= r["start"] < r["end"] <= hook["end"] else {})}
             for r in ranges if r["start"] < hook["end"] and r["end"] > hook["start"]
         ]
         if transcription_error:
