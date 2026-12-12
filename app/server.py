@@ -453,8 +453,35 @@ def _queue_revision(job_id, hook_index=None, edit=None, clip_id=None, section_id
             hook = edited["hooks"][hook_index]
             if "automatic" not in hook:
                 hook["automatic"] = {key: hook.get(key) for key in ("start", "end", "words")}
-            hook.update(start=start, end=end, duration=length, words=words,
-                        has_vocals=bool(words), lyrics_status="manual", lyrics_review=[])
+            previous_words = hook.get("words", [])
+            previous_review = hook.get("lyrics_review", [])
+            review = unresolved_review(clip_review(previous_review, start, end), words)
+            # Update the full-song transcript only for words that changed, not for trim-only edits.
+            old_by_start = {round(w["start"], 2): w for w in previous_words
+                            if start <= round(w["start"], 2) < round(w["end"], 2) <= end}
+            new_by_start = {w["start"]: w for w in words}
+            changed = {time for time, word in new_by_start.items()
+                       if time not in old_by_start or word["word"] != old_by_start[time]["word"]
+                       or abs(word["end"] - old_by_start[time]["end"]) > .006}
+            transcript_by_start = {round(w["start"], 2): w for section in edited.get("lyrics_sections", [])
+                                   for w in section["words"]}
+            changed = {time for time in changed if time not in transcript_by_start
+                       or new_by_start[time]["word"] != transcript_by_start[time]["word"]
+                       or abs(new_by_start[time]["end"] - transcript_by_start[time]["end"]) > .006}
+            removed = old_by_start.keys() - new_by_start.keys()
+            affected = changed | removed
+            for section in edited.get("lyrics_sections", []):
+                left, right = section["start"], section["end"]
+                additions = [w for w in words if w["start"] in changed and left <= w["start"] < w["end"] <= right]
+                current = section["words"]
+                kept = [w for w in current if round(w["start"], 2) not in affected]
+                if additions or kept != current:
+                    if "automatic" not in section:
+                        section["automatic"] = {key: section[key] for key in ("label", "words", "review", "estimated")}
+                    section["words"] = sorted(kept + additions, key=lambda w: w["start"])
+                    section["review"] = unresolved_review(section["review"], section["words"])
+            hook.update(start=start, end=end, duration=length, words=words, has_vocals=bool(words),
+                        lyrics_status="needs_review" if review else "manual", lyrics_review=review)
             targets = [clip for clip in edited["clips"] if clip["hook_index"] == hook_index]
             if any(c.get("source") != "stock" for c in targets):
                 targets = [c for c in targets if not (

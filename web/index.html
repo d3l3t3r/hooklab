@@ -139,16 +139,38 @@ section { margin-top: 56px; }
   *, *::before, *::after { animation: none !important; transition: none !important; }
   .hook { opacity: 1; transform: none; }
 }
-  .lyrics-timeline { display:grid; gap:.3rem; padding:0; margin:.6rem 0; list-style:none; max-height:18rem; overflow:auto }
-  .lyrics-timeline[hidden] { display:none }
-  .lyrics-timeline li { display:flex; flex-wrap:wrap; gap:.4rem; align-items:center }
-  .lyrics-timeline button { text-align:left }
-  .lyrics-timeline time { display:inline-block; min-width:8.5rem; font-variant-numeric:tabular-nums }
-  .lyrics-timeline .uncertain { border-inline-start:3px solid #e8ab57; background:#e8ab571c; padding:.3rem }
-  .lyrics-timeline button:focus-visible { outline:2px solid #e8ab57; outline-offset:2px }
-  .lyrics-timeline .lyric-line { display:block; font-size:14px; line-height:1.55 }
-  .lyrics-timeline .lyric-line .btn { width:100%; border-radius:12px; white-space:normal; }
-  .lyrics-timeline .lyric-line time { margin-right:.5rem; color:#e8c980 }
+  .lyrics-timeline { display:grid; gap:.3rem; padding:0; margin:.6rem 0; list-style:none }
+  .lyrics-timeline li { display:grid; grid-template-columns:4.5rem minmax(0,1fr) auto; gap:.5rem;
+    align-items:start; padding:.45rem 0; border-bottom:1px solid var(--line) }
+  .lyrics-timeline .lyric-text { font-size:15px; line-height:1.75; overflow-wrap:anywhere }
+  .lyrics-timeline .line-play { min-height:36px; padding:4px 6px; color:var(--gold2); font-variant-numeric:tabular-nums }
+  .lyrics-timeline mark { color:#ffd18d; background:#e8ab5720; border:1px solid #e8ab575c;
+    display:inline-flex; align-items:center; flex-wrap:wrap; gap:.25rem; border-radius:8px; padding:0 .25rem }
+  .lyrics-timeline mark button { color:inherit; border:0; padding:4px 5px; background:none; cursor:pointer }
+  .lyrics-timeline button:focus-visible, .trim-range:focus-visible { outline:2px solid #e8ab57; outline-offset:3px }
+  .lyrics-timeline .line-edit { font-size:10px; padding:6px 9px }
+  .lyric-fix { display:grid; gap:8px; margin:.65rem 0 }
+  .lyric-fix textarea { width:100%; min-height:60px; padding:8px; color:var(--text); background:var(--bg);
+    border:1px solid var(--line2); border-radius:8px; font:inherit }
+  .trim { margin:.75rem 0; padding:12px; border:1px solid var(--line2); border-radius:12px; background:var(--bg) }
+  .trim-controls { display:flex; gap:10px; align-items:center; justify-content:space-between; flex-wrap:wrap }
+  .trim-controls input { width:6.5rem; max-width:100%; color:var(--text); background:var(--card); border:1px solid var(--line2); border-radius:6px; padding:.35rem }
+  .trim-video { display:block; max-width:100%; max-height:260px; margin:0 auto 12px; border-radius:8px; background:#000 }
+  .trim-track { position:relative; height:48px; margin:10px 12px 0; border-radius:10px;
+    background:repeating-linear-gradient(90deg, var(--card2) 0 2px, var(--card) 2px 6px) }
+  .trim-selection { position:absolute; inset:0 calc(100% - var(--trim-right,100%)) 0 var(--trim-left,0%);
+    border-block:3px solid var(--gold2); background:#c9b78a20; pointer-events:none; }
+  .trim-playhead { position:absolute; top:0; bottom:0; width:2px; left:var(--trim-position,0%); background:var(--text); pointer-events:none }
+  .trim-range { appearance:none; position:absolute; inset:0 -12px; width:calc(100% + 24px); height:48px; padding:0;
+    margin:0; background:transparent; pointer-events:none }
+  .trim-range::-webkit-slider-thumb { appearance:none; width:24px; height:48px; border:0; border-radius:8px;
+    background:linear-gradient(90deg,var(--gold2) 10px,var(--on-gold) 10px 13px,var(--gold2) 13px); pointer-events:auto; cursor:ew-resize }
+  .trim-range::-moz-range-thumb { width:24px; height:48px; border:0; border-radius:8px; background:var(--gold2); pointer-events:auto; cursor:ew-resize }
+  .trim-times { display:flex; justify-content:space-between }
+  @media(max-width:550px) {
+    .lyrics-timeline li { grid-template-columns:3.75rem minmax(0,1fr) }
+    .lyrics-timeline .line-edit { grid-column:2; justify-self:start }
+  }
   .song-sections { display:grid; gap:12px; }
   .song-section { border:1px solid var(--line); background:var(--card); padding:16px; border-radius:18px; }
   .song-section h3 { margin:.25rem 0; }
@@ -655,11 +677,17 @@ section { margin-top: 56px; }
             '<ul class="lyrics-timeline" data-f="lyrics" aria-label="Versuri și timpi în piesă" hidden></ul>' +
             '<p class="label status-err" data-f="review" role="status" hidden></p>' +
             '<details data-f="editor" hidden><summary>Corectează intervalul și versurile</summary>' +
-              '<label>Start (s) <input data-edit="start" type="number" min="0" step="0.01"></label> ' +
-              '<label>Final (s) <input data-edit="end" type="number" min="0" step="0.01"></label>' +
-              '<label class="label">Câte un cuvânt pe rând: start în secunde, final în secunde, cuvânt.' +
+              '<div class="trim"><video class="trim-video" muted playsinline preload="metadata" hidden aria-label="Previzualizare video original"></video><div class="trim-controls">' +
+              '<label>Start (s) <input data-edit="start" type="number" min="0" step="0.01"></label>' +
+              '<button class="btn" type="button" data-edit="preview">▶ Ascultă selecția</button>' +
+              '<label>Final (s) <input data-edit="end" type="number" min="0" step="0.01"></label></div>' +
+              '<div class="trim-track"><div class="trim-selection"></div><div class="trim-playhead"></div>' +
+              '<input class="trim-range" type="range" min="0" step="0.01" data-edit="start-range" aria-label="Începutul momentului">' +
+              '<input class="trim-range" type="range" min="0" step="0.01" data-edit="end-range" aria-label="Sfârșitul momentului"></div>' +
+              '<div class="trim-times label"><span>0:00</span><span data-edit="duration"></span></div></div>' +
+              '<details><summary>Timpii exacți ai cuvintelor</summary><label class="label">Start, final și cuvânt pe fiecare rând' +
                 '<textarea data-edit="words" rows="5" spellcheck="false" style="display:block;width:100%"></textarea>' +
-              '</label><button class="btn" type="button" data-edit="preview">Ascultă intervalul</button> ' +
+              '</label></details>' +
               '<button class="btn" type="button" data-edit="restore">Încarcă propunerea automată</button> ' +
               '<button class="btn gold" type="button" data-edit="save">Salvează și regenerează</button>' +
               '<div class="label status-err" role="status" data-edit="error"></div></details>' +
@@ -750,6 +778,15 @@ section { margin-top: 56px; }
     card.querySelector('[data-f="lyrics-title"]').hidden = list.hidden;
   }
 
+  function previewAround(range, duration) {
+    var start = Math.max(0, range.start - 2), end = Math.min(duration, range.end + 2);
+    if (end - start < 4) {
+      end = Math.min(duration, start + 4);
+      start = Math.max(0, end - 4);
+    }
+    return {start: start, end: end};
+  }
+
   function populateLyrics(list, owner, job, words, review, editable) {
     var timeline = [
       ...words.map(function (word) { return {...word, uncertain: false}; }),
@@ -762,43 +799,91 @@ section { margin-top: 56px; }
     list.hidden = !timeline.length;
     var lines = [];
     timeline.forEach(function (entry) {
-      var previous = lines[lines.length - 1];
-      if (!entry.uncertain && previous?.words?.length > 0 && previous.words.length < 9 && entry.start - previous.end <= .85 &&
-          !(/[.!?]$/.test(previous.words[previous.words.length - 1].word) && previous.words.length >= 4)) {
-        previous.words.push(entry);
-        previous.end = Math.max(previous.end, entry.end);
-      } else {
-        lines.push({...entry, words: entry.uncertain ? [] : [entry]});
+      var line = lines[lines.length - 1];
+      if (!line || line.entries.length >= 10 || entry.start - line.end > 1.15 ||
+          entry.end - line.start > 7 || (line.entries.length >= 4 && /[.!?]$/.test(line.entries.at(-1).word || ""))) {
+        line = {start:entry.start, end:entry.end, entries:[]};
+        lines.push(line);
       }
+      line.entries.push(entry);
+      line.end = Math.max(line.end, entry.end);
     });
-    lines.forEach(function (entry) {
-      var row = document.createElement("li");
-      row.classList.toggle("uncertain", entry.uncertain);
-      row.classList.toggle("lyric-line", !entry.uncertain);
-      var cue = el('<button type="button" class="btn"><time></time> <span></span></button>');
-      var interval = lyricTime(entry.start) + "–" + lyricTime(entry.end);
-      cue.querySelector("time").textContent = interval;
-      var text = cue.querySelector("span");
-      if (entry.uncertain) text.textContent = "Neclar · verifică manual";
-      else entry.words.forEach(function (word, index) {
-        var term = document.createElement("span");
-        term.textContent = word.word;
-        term.title = lyricTime(word.start) + "–" + lyricTime(word.end);
+    lines.forEach(function (line) {
+      var row = el('<li><button type="button" class="btn line-play"></button><div class="lyric-text"></div></li>');
+      var play = row.querySelector("button"), text = row.querySelector(".lyric-text");
+      play.textContent = mmss(Math.floor(line.start));
+      play.setAttribute("aria-label", "Ascultă rândul de la " + play.textContent);
+      play.disabled = !job.song;
+      play.addEventListener("click", function () { togglePlay(owner, null, previewAround(line, job.duration)); });
+      line.entries.forEach(function (entry, index) {
         if (index) text.append(" ");
-        text.append(term);
+        if (!entry.uncertain) { text.append(entry.word); return; }
+        var mark = el('<mark><button type="button">▶ Neclar</button></mark>');
+        var cue = mark.querySelector("button");
+        cue.setAttribute("aria-label", "Ascultă pasajul neclar și contextul de la " + lyricTime(entry.start));
+        cue.disabled = !job.song;
+        cue.addEventListener("click", function () { togglePlay(owner, null, previewAround(entry, job.duration)); });
+        if (editable) {
+          var fix = el('<button type="button">Corectează pasajul</button>');
+          fix.addEventListener("click", function () { owner._editAt(entry, ""); });
+          mark.append(fix);
+        }
+        text.append(mark);
       });
-      cue.setAttribute("aria-label", "Ascultă " + cue.textContent);
-      cue.disabled = !job.song;
-      cue.addEventListener("click", function () { togglePlay(owner, null, entry); });
-      row.append(cue);
-      if (entry.uncertain && editable) {
-        var correct = el('<button type="button" class="btn">Corectează pasajul</button>');
-        correct.setAttribute("aria-label", "Corectează pasajul " + interval);
-        correct.addEventListener("click", function () { owner._editAt(entry.start); });
-        row.append(correct);
+      var known = line.entries.filter(function (entry) { return !entry.uncertain; });
+      if (editable && known.length) {
+        var edit = el('<button type="button" class="btn line-edit">Editează rândul</button>');
+        edit.addEventListener("click", function () {
+          owner._editAt({start:known[0].start, end:known.at(-1).end}, known.map(function (word) { return word.word; }).join(" "));
+        });
+        row.append(edit);
       }
       list.append(row);
     });
+  }
+
+  function replacementWords(words, range, text) {
+    var inside = words.filter(function (word) { return word.start >= range.start && word.end <= range.end; });
+    var tokens = text.trim().split(/\s+/).filter(Boolean);
+    var width = (range.end - range.start) / tokens.length;
+    if (tokens.length && tokens.length !== inside.length && width < .015) {
+      throw new Error("Fragmentul este prea scurt pentru textul introdus. Alege un rând mai lung.");
+    }
+    var replacement = tokens.map(function (word, index) {
+      return tokens.length === inside.length ? {...inside[index], word:word} :
+        {word:word, start:range.start + index * width, end:index === tokens.length - 1 ? range.end : range.start + (index + 1) * width};
+    });
+    return words.filter(function (word) { return word.start < range.start || word.end > range.end; })
+      .concat(replacement).sort(function (a,b) { return a.start - b.start; });
+  }
+
+  function wireLyricFix(owner, editor, update) {
+    var fix = el('<div class="lyric-fix" hidden><label>Textul fragmentului<textarea rows="2"></textarea></label>' +
+      '<div><button class="btn" type="button">▶ Ascultă cu context</button> ' +
+      '<button class="btn gold" type="button">Aplică textul</button></div><div class="label status-err" role="status"></div></div>');
+    var field = fix.querySelector("textarea"), status = fix.querySelector('[role="status"]');
+    var buttons = fix.querySelectorAll("button"), range;
+    owner._editAt = function (selection, text) {
+      range = selection;
+      fix.hidden = false;
+      field.value = text;
+      status.textContent = "";
+      editor.open = true;
+      field.focus();
+    };
+    buttons[0].addEventListener("click", function () {
+      togglePlay(owner, null, previewAround(range, state.job.duration));
+    });
+    buttons[1].addEventListener("click", function () {
+      try {
+        update(range, field.value);
+        fix.hidden = true;
+        var notice = editor.querySelector('[data-section-status], [data-edit="error"]');
+        notice.textContent = "Text aplicat. Salvează pentru a păstra corecția.";
+        editor.querySelector('[data-edit="save"], button[type="submit"]').focus();
+      } catch (error) { status.textContent = error.message; }
+    });
+    editor.insertBefore(fix, editor.children[1]);
   }
 
   function parseTimedWords(value) {
@@ -811,16 +896,6 @@ section { margin-top: 56px; }
 
   function timedText(words) {
     return words.map(function (w) { return w.start + " " + w.end + " " + w.word; }).join("\n");
-  }
-
-  function focusAt(field, seconds) {
-    var offset = 0;
-    for (var line of field.value.split("\n")) {
-      if (Number(line.trim().split(/\s+/)[0].replace(",", ".")) >= seconds) break;
-      offset += line.length + 1;
-    }
-    field.focus();
-    field.setSelectionRange(offset, offset);
   }
 
   function renderSong(job) {
@@ -860,7 +935,7 @@ section { margin-top: 56px; }
   function wireSongEditor(card, section) {
     var editor = el('<details><summary>Corectează secțiunea</summary><form>' +
       '<label>Nume <input name="label" maxlength="80" required></label> ' +
-      '<label>Start, final și cuvânt pe fiecare rând<textarea name="words" rows="6"></textarea></label>' +
+      '<details><summary>Timpii exacți ai cuvintelor</summary><label>Start, final și cuvânt pe fiecare rând<textarea name="words" rows="6"></textarea></label></details>' +
       (section.automatic ? '<button class="btn" type="button" data-section-restore>Încarcă propunerea automată</button> ' : '') +
       '<button class="btn gold" type="submit">Salvează secțiunea</button>' +
       '<div class="label" data-section-status role="status"></div></form></details>');
@@ -873,10 +948,9 @@ section { margin-top: 56px; }
       label.value = section.automatic.label;
       words.value = timedText(section.automatic.words);
     });
-    card._editAt = function (seconds) {
-      editor.open = true;
-      focusAt(words, seconds);
-    };
+    wireLyricFix(card, editor, function (range, value) {
+      words.value = timedText(replacementWords(parseTimedWords(words.value), range, value));
+    });
     form.addEventListener("submit", async function (event) {
       event.preventDefault();
       try {
@@ -911,41 +985,96 @@ section { margin-top: 56px; }
   function wireEditor(card, key) {
     var editor = card.querySelector('[data-f="editor"]');
     function field(name) { return editor.querySelector('[data-edit="' + name + '"]'); }
+    var track = editor.querySelector(".trim-track"), video = editor.querySelector(".trim-video");
+    var previewToken = 0;
+    function previewVideo(start) {
+      if (video.hidden) return;
+      var token = ++previewToken;
+      function playVideo() {
+        if (token !== previewToken || playing !== card) return;
+        video.currentTime = start;
+        video.play().catch(function () {});
+      }
+      if (video.readyState >= 1) playVideo();
+      else video.addEventListener("loadedmetadata", playVideo, {once:true});
+    }
+    card._stopTrimVideo = function () { previewToken++; video.pause(); };
+    function syncTrim() {
+      var duration = state.job.duration;
+      ["start", "end"].forEach(function (name) {
+        var range = field(name + "-range");
+        range.max = duration;
+        range.value = field(name).value;
+        range.setAttribute("aria-valuetext", lyricTime(Number(range.value)));
+      });
+      track.style.setProperty("--trim-left", (field("start").valueAsNumber / duration * 100) + "%");
+      track.style.setProperty("--trim-right", (field("end").valueAsNumber / duration * 100) + "%");
+      if (playing !== card) track.style.setProperty("--trim-position", (field("start").valueAsNumber / duration * 100) + "%");
+      field("duration").textContent = mmss(duration);
+    }
+    ["start", "end"].forEach(function (name) {
+      field(name).addEventListener("input", syncTrim);
+      field(name + "-range").addEventListener("input", function (event) {
+        var duration = state.job.duration, value = event.target.valueAsNumber;
+        var start = field("start").valueAsNumber, end = field("end").valueAsNumber;
+        if (name === "start") value = Math.min(end - 8, Math.max(0, end - 20, value));
+        else value = Math.max(start + 8, Math.min(duration, start + 20, value));
+        field(name).value = value.toFixed(2);
+        if (playing === card) stopPlay();
+        syncTrim();
+      });
+    });
     function load(hook) {
       field("start").value = hook.start;
       field("end").value = hook.end;
       field("words").value = timedText(hook.words || []);
+      if (state.job.source_video && !video.getAttribute("src")) {
+        video.src = url(state.job.source_video);
+        video.hidden = false;
+        video.addEventListener("loadedmetadata", function () { video.currentTime = field("start").valueAsNumber; }, {once:true});
+      }
+      syncTrim();
     }
-    editor.addEventListener("toggle", function () {
-      if (editor.open && !editor.dataset.loaded) {
-        load(card._hook);
-        editor.dataset.loaded = "1";
-      }
+    function loadOnce() {
+      if (editor.dataset.loaded) return;
+      load(card._hook);
+      editor.dataset.loaded = "1";
+    }
+    editor.addEventListener("toggle", function () { if (editor.open) loadOnce(); });
+    wireLyricFix(card, editor, function (range, value) {
+      loadOnce();
+      field("words").value = timedText(replacementWords(parseTimedWords(field("words").value), range, value));
     });
-    card._editAt = function (seconds) {
-      if (!editor.dataset.loaded) {
-        load(card._hook);
-        editor.dataset.loaded = "1";
-      }
-      editor.open = true;
-      focusAt(field("words"), seconds);
-    };
     field("restore").addEventListener("click", function () { load(card._hook.automatic || card._hook); });
     function bounds() {
       var start = field("start").valueAsNumber, end = field("end").valueAsNumber;
-      if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || end <= start || end > state.job.duration) {
-        throw new Error("Alege un interval valid în interiorul piesei.");
+      if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || end > state.job.duration ||
+          end - start < 7.999 || end - start > 20.001) {
+        throw new Error("Alege un interval de 8–20 s în interiorul piesei.");
       }
       return {start: start, end: end};
     }
     field("preview").addEventListener("click", function () {
-      try { field("error").textContent = ""; togglePlay(card, key, bounds()); }
+      try {
+        field("error").textContent = "";
+        if (playing === card && field("preview").textContent.startsWith("■")) return stopPlay();
+        var selection = bounds();
+        togglePlay(card, key, selection);
+        previewVideo(selection.start);
+        field("preview").textContent = "■ Oprește previzualizarea";
+      }
       catch (error) { field("error").textContent = error.message; }
     });
     field("save").addEventListener("click", async function () {
       try {
         var edit = bounds();
-        edit.words = parseTimedWords(field("words").value);
+        var original = card._hook;
+        var added = (state.job.lyrics_sections || []).flatMap(function (section) { return section.words; })
+          .filter(function (word) { return word.end <= original.start || word.start >= original.end; });
+        edit.words = parseTimedWords(field("words").value).concat(added).filter(function (word) {
+          var start = Math.round(word.start * 100) / 100, end = Math.round(word.end * 100) / 100;
+          return start >= edit.start && end <= edit.end && end > start;
+        });
         field("error").textContent = "";
         field("save").disabled = true;
         var result = await revise("/hooks/" + key, "PATCH", edit);
@@ -1123,16 +1252,26 @@ section { margin-top: 56px; }
   }
 
   // ---------- ▶ ASCULTĂ MOMENTUL ----------
-  var player = new Audio(), playing = null, playEnd = null;
+  var player = new Audio(), playing = null, playEnd = null, playStartHandler = null;
   player.preload = "none";
   function stopPlay() {
     player.pause();
+    if (playStartHandler) player.removeEventListener("loadedmetadata", playStartHandler);
+    playStartHandler = null;
+    playing?._stopTrimVideo?.();
+    var preview = playing?.querySelector('[data-edit="preview"]');
+    if (preview) preview.textContent = "▶ Ascultă selecția";
     var button = playing?.querySelector('[data-f="play"]');
     if (button) button.textContent = "▶ ASCULTĂ MOMENTUL";
     playing = null;
   }
   player.addEventListener("timeupdate", function () {
-    if (playing && player.currentTime >= playEnd) stopPlay();
+    if (!playing) return;
+    var track = playing.querySelector(".trim-track");
+    if (track && state.job.duration) track.style.setProperty("--trim-position", (player.currentTime / state.job.duration * 100) + "%");
+    var video = playing.querySelector(".trim-video");
+    if (video && !video.paused && Math.abs(video.currentTime - player.currentTime) > .3) video.currentTime = player.currentTime;
+    if (player.currentTime >= playEnd) stopPlay();
   });
   player.addEventListener("ended", stopPlay);
   function togglePlay(card, key, selection) {
@@ -1150,7 +1289,12 @@ section { margin-top: 56px; }
     playEnd = h.end;
     var button = card.querySelector('[data-f="play"]');
     if (button) button.textContent = "■ OPREȘTE";
-    if (player.readyState >= 1) start(); else player.addEventListener("loadedmetadata", start, { once: true }), player.load();
+    if (player.readyState >= 1) start();
+    else {
+      playStartHandler = start;
+      player.addEventListener("loadedmetadata", start, {once:true});
+      player.load();
+    }
   }
   function playbackError(card) {
     var message = card.querySelector('[data-f="review"]');

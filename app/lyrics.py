@@ -7,14 +7,14 @@ import os
 import subprocess
 import sys
 import unicodedata
-from app.subtitles import clip_review, estimate_sections
+from app.subtitles import clip_review, estimate_sections, unresolved_review
 
 SAMPLE_RATE = 16000
 PAD_BEFORE = 4.0
 PAD_AFTER = 2.0
 MIN_PROB = 0.3
 MIN_MATCH = 0.4  # sub acest scor, bucata din versuri nu se folosește
-TRANSCRIPT_VERSION = 3
+TRANSCRIPT_VERSION = 4
 
 _model = None
 
@@ -102,7 +102,7 @@ def _read_lyrics(path):
 
 # ---------------------------------------------------------------- Transcrierea
 
-def _timed_segments(segments, start, end):
+def _timed_segments(segments, start, end, min_probability=MIN_PROB):
     words = []
     review = []
     for segment in segments:
@@ -112,7 +112,7 @@ def _timed_segments(segments, start, end):
             right = min(end, round(word.end + start, 3))
             if not text or right <= left:
                 continue
-            if word.probability is None or word.probability < MIN_PROB:
+            if word.probability is None or word.probability < min_probability:
                 if review and left <= review[-1]["end"] + 0.3:
                     review[-1]["end"] = max(review[-1]["end"], right)
                 else:
@@ -124,6 +124,38 @@ def _timed_segments(segments, start, end):
 
 def _enough_words(words, hook):
     return sum(hook["start"] <= w["start"] and w["end"] <= hook["end"] for w in words) >= 4
+
+
+def _retry_unclear(model, audio, language, words, review, duration):
+    """Retry a bounded number of unclear passages without replacing accepted words."""
+    windows = []
+    for span in review:
+        if windows and span["start"] <= windows[-1][1] + 1 and span["end"] - windows[-1][0] <= 12:
+            windows[-1][1] = span["end"]
+        else:
+            windows.append([span["start"], span["end"]])
+    for start, end in sorted(windows, key=lambda span: span[1] - span[0], reverse=True)[:6]:
+        end = min(end, start + 12)
+        left, right = max(0, start - 2), min(duration, end + 2)
+        try:
+            segments, _ = model.transcribe(audio[int(left * SAMPLE_RATE):int(right * SAMPLE_RATE)],
+                                           language=language, word_timestamps=True, vad_filter=False,
+                                           beam_size=8, condition_on_previous_text=False)
+            recovered, _ = _timed_segments(segments, left, right, min_probability=.55)
+        except RuntimeError as error:
+            print("Reverificarea versurilor a eșuat:", type(error).__name__, file=sys.stderr)
+            break
+        accepted = []
+        for word in recovered:
+            center = (word["start"] + word["end"]) * .5
+            if (start <= center <= end
+                    and any(span["start"] <= center <= span["end"] for span in review)
+                    and not any(existing["start"] < word["end"] and existing["end"] > word["start"]
+                                for existing in words + accepted)):
+                accepted.append(word)
+        words.extend(accepted)
+    words.sort(key=lambda word: word["start"])
+    return words, unresolved_review(review, words)
 
 
 def get_words(mp3_path, out_dir, hooks, language="auto", lyrics_txt=None):
@@ -177,7 +209,7 @@ def get_words(mp3_path, out_dir, hooks, language="auto", lyrics_txt=None):
             review = (clip_review(review, 0.0, start) + clip_review(local_review, start, end)
                       + clip_review(review, end, total))
 
-    words.sort(key=lambda word: word["start"])
+    words, review = _retry_unclear(model, audio, lang, words, review, total)
     if lyric_norm:
         words = _apply_lyrics(words, lyric_orig, lyric_norm)
     result = {
