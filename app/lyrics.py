@@ -110,7 +110,8 @@ def get_words(mp3_path, out_dir, hooks, language="auto", lyrics_txt=None):
         try:
             with open(cache, encoding="utf-8") as f:
                 data = json.load(f)
-            if len(data.get("words_by_hook", [])) == len(hooks):
+            if (len(data.get("words_by_hook", [])) == len(hooks)
+                    and len(data.get("review_by_hook", [])) == len(hooks)):
                 return data
         except (OSError, ValueError):
             pass
@@ -133,12 +134,14 @@ def get_words(mp3_path, out_dir, hooks, language="auto", lyrics_txt=None):
     lyric_orig, lyric_norm = _read_lyrics(lyrics_txt) if lyrics_txt else ([], [])
 
     words_by_hook = []
+    review_by_hook = []
     for hook in hooks:
         t0 = max(0.0, hook["start"] - PAD_BEFORE)
         t1 = min(total, hook["end"] + PAD_AFTER)
         chunk = audio[int(t0 * SAMPLE_RATE):int(t1 * SAMPLE_RATE)]
         if len(chunk) < SAMPLE_RATE // 2:
             words_by_hook.append([])
+            review_by_hook.append([])
             continue
 
         # 3. transcrierea; la "auto" limba se fixează după primul hook
@@ -149,13 +152,18 @@ def get_words(mp3_path, out_dir, hooks, language="auto", lyrics_txt=None):
             lang = info.language
 
         words = []
+        review = []
         for seg in segments:
             for w in seg.words or []:
                 text = w.word.strip()
-                if not text or w.probability < MIN_PROB:
-                    continue
                 start, end = round(w.start + t0, 3), round(w.end + t0, 3)
-                if start < t0 or end > t1 + 1e-3:
+                if not text or start < t0 or end > t1 + 1e-3 or end <= start:
+                    continue
+                if w.probability is None or w.probability < MIN_PROB:
+                    if review and start <= review[-1]["end"] + 0.3:
+                        review[-1]["end"] = max(review[-1]["end"], end)
+                    else:
+                        review.append({"start": start, "end": end})
                     continue
                 words.append({"word": text, "start": start, "end": end})
 
@@ -163,8 +171,10 @@ def get_words(mp3_path, out_dir, hooks, language="auto", lyrics_txt=None):
         if lyric_norm:
             words = _apply_lyrics(words, lyric_orig, lyric_norm)
         words_by_hook.append(words)
+        review_by_hook.append(review)
 
-    result = {"language": lang or "auto", "words_by_hook": words_by_hook}
+    result = {"language": lang or "auto", "words_by_hook": words_by_hook,
+              "review_by_hook": review_by_hook}
     with open(cache, "w", encoding="utf-8") as f:
         json.dump(result, f, ensure_ascii=False, indent=1)
     return result

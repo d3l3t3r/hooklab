@@ -6,6 +6,7 @@ Mod de probă:
     HOOKLAB_FAKE=1 uvicorn app.server:app --port 8000 --reload
 """
 import json
+from copy import deepcopy
 import mimetypes
 import os
 import re
@@ -17,12 +18,15 @@ import unicodedata
 import zipfile
 from contextlib import asynccontextmanager
 from datetime import datetime
+from pathlib import Path
 from typing import Optional
+from uuid import uuid4
 
 from dotenv import load_dotenv
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field, FiniteFloat
 from starlette.background import BackgroundTask
 
 from app import pipeline
@@ -177,7 +181,130 @@ def get_job(job_id: str):
         raise HTTPException(404, "Jobul nu există.")
     except (PermissionError, ValueError):
         raise HTTPException(503, "Jobul se actualizează, încearcă din nou.")
+    if data.get("revision", {}).get("status") == "pending" and not _RUN_LOCK.locked():
+        data["revision"] = {"status": "error", "message": "Regenerarea a fost întreruptă. Încearcă din nou."}
     return JSONResponse(data, headers={"Cache-Control": "no-store"})
+
+
+class TimedWord(BaseModel):
+    word: str = Field(min_length=1, max_length=120)
+    start: FiniteFloat
+    end: FiniteFloat
+
+
+class HookEdit(BaseModel):
+    start: FiniteFloat
+    end: FiniteFloat
+    words: list[TimedWord] = Field(max_length=250)
+
+
+def _regenerate(job_id, original, edited, targets, render_clip):
+    generated = []
+    try:
+        rows = pipeline._load_credits()
+        for clip in targets:
+            path = f'outputs/{job_id}/{clip["id"]}_{uuid4().hex}.mp4'
+            generated.append(path)
+            render_clip(edited, clip["hook_index"], clip["template"], path,
+                        clip["backgrounds"], clip.get("pov_text"))
+            credits = Path(path).with_suffix(".txt").as_posix()
+            generated.append(credits)
+            (ROOT / credits).write_text(pipeline._credits_text(edited, clip, rows), encoding="utf-8")
+            clip.update(file=path, status="ok", error=None, credits=credits)
+        replacements = {clip["id"]: clip for clip in targets}
+        edited["clips"] = [replacements.pop(clip["id"], clip) for clip in edited["clips"]]
+        edited["clips"].extend(replacements.values())
+        edited["revision"] = {"status": "ok", "message": "Modificările au fost salvate."}
+        pipeline.write_job(job_id, edited)
+    except Exception:
+        for path in generated:
+            try:
+                (ROOT / path).unlink(missing_ok=True)
+            except OSError:
+                pipeline._log(job_id, "Nu s-a putut șterge un fișier intermediar al regenerării.")
+        pipeline._log(job_id, traceback.format_exc())
+        original["revision"] = {
+            "status": "error",
+            "message": "Regenerarea a eșuat. Rezultatul anterior este disponibil. Verifică fundalurile și încearcă din nou.",
+        }
+        pipeline.write_job(job_id, original)
+    finally:
+        _RUN_LOCK.release()
+
+
+def _queue_revision(job_id, hook_index=None, edit=None, clip_id=None):
+    if not JOB_ID_RE.fullmatch(job_id):
+        raise HTTPException(404, "Jobul nu există.")
+    if not _RUN_LOCK.acquire(blocking=False):
+        raise HTTPException(409, "Există o procesare în curs. Încearcă din nou după ce se termină.")
+    started = False
+    try:
+        try:
+            original = pipeline.read_job(job_id)
+        except FileNotFoundError:
+            raise HTTPException(404, "Jobul nu există.")
+        if original["status"]["step"] != "done":
+            raise HTTPException(409, "Așteaptă finalizarea procesării piesei.")
+        from app import render
+
+        edited = deepcopy(original)
+        if edit is None:
+            targets = [clip for clip in edited["clips"] if clip["id"] == clip_id]
+            if not targets:
+                raise HTTPException(404, "Clipul nu există.")
+        else:
+            if not 0 <= hook_index < len(edited["hooks"]):
+                raise HTTPException(404, "Momentul selectat nu există.")
+            start, end = round(edit.start, 2), round(edit.end, 2)
+            length = round(end - start, 2)
+            if not (0 <= start < end <= edited["duration"] and 8 <= length <= 20):
+                raise HTTPException(400, "Alege un interval de 8–20 s în interiorul piesei.")
+            words = [{"word": w.word.strip(), "start": round(w.start, 2), "end": round(w.end, 2)}
+                     for w in edit.words]
+            if any(not w["word"] or not start <= w["start"] < w["end"] <= end for w in words):
+                raise HTTPException(400, "Fiecare cuvânt trebuie să aibă timpi valizi în intervalul ales.")
+            hook = edited["hooks"][hook_index]
+            if "automatic" not in hook:
+                hook["automatic"] = {key: hook.get(key) for key in ("start", "end", "words")}
+            hook.update(start=start, end=end, duration=length, words=sorted(words, key=lambda w: w["start"]),
+                        has_vocals=bool(words), lyrics_status="manual", lyrics_review=[])
+            targets = [clip for clip in edited["clips"] if clip["hook_index"] == hook_index]
+            if not words and any(c["template"] == "karaoke" for c in targets):
+                raise HTTPException(400, "Adaugă cuvinte cu timpi pentru clipul karaoke existent.")
+            if not targets and words:
+                backgrounds = pipeline._pool(edited["vibe"])
+                targets = [{"id": f"manual_{hook_index}", "hook_index": hook_index,
+                            "template": "karaoke", "backgrounds": backgrounds[:1], "credits": None}]
+        if not targets:
+            if edit is None:
+                raise HTTPException(404, "Clipul nu există.")
+            edited["revision"] = {"status": "ok", "message": "Modificările au fost salvate. Momentul nu are clipuri de regenerat."}
+            pipeline.write_job(job_id, edited)
+            return edited["revision"]
+        for clip in targets:
+            if not clip.get("backgrounds"):
+                clip["backgrounds"] = pipeline._pool(edited["vibe"])[:1]
+            if not clip["backgrounds"]:
+                raise HTTPException(409, "Lipsește un fundal MP4 în assets/backgrounds.")
+        original["revision"] = {"status": "pending", "message": "Se regenerează clipurile selectate…"}
+        pipeline.write_job(job_id, original)
+        threading.Thread(target=_regenerate,
+                         args=(job_id, original, edited, targets, render.render_clip), daemon=True).start()
+        started = True
+        return original["revision"]
+    finally:
+        if not started:
+            _RUN_LOCK.release()
+
+
+@app.patch("/jobs/{job_id}/hooks/{hook_index}")
+def edit_hook(job_id: str, hook_index: int, edit: HookEdit):
+    return _queue_revision(job_id, hook_index=hook_index, edit=edit)
+
+
+@app.post("/jobs/{job_id}/clips/{clip_id}/retry")
+def retry_clip(job_id: str, clip_id: str):
+    return _queue_revision(job_id, clip_id=clip_id)
 
 
 def _ascii(text, camel=False):

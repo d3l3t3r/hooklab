@@ -388,10 +388,19 @@ def _step_lyrics(job, fake):
     requested = d["language"]
 
     get_words = _function(job, "lyrics", "get_words")
+    review_by_hook = []
+    transcription_error = False
     if get_words:
-        res = get_words(d["song"], out_dir, hooks, requested, lyrics_txt)
-        language = res.get("language")
-        words_by_hook = res["words_by_hook"]
+        try:
+            res = get_words(d["song"], out_dir, hooks, requested, lyrics_txt)
+            language = res.get("language")
+            words_by_hook = res["words_by_hook"]
+            review_by_hook = res.get("review_by_hook", [])
+        except Exception:
+            _log(job.id, traceback.format_exc())
+            transcription_error = True
+            language = None
+            words_by_hook = [[] for _ in hooks]
     else:
         job.simulate("lyrics")
         language = None
@@ -426,6 +435,22 @@ def _step_lyrics(job, fake):
             ws = words_by_hook[i] if i < len(words_by_hook) else []
             h["words"] = _words_in(ws, h["start"], h["end"])
             h["has_vocals"] = len(h["words"]) >= 4
+
+    for i, hook in enumerate(new_hooks):
+        ranges = review_by_hook[i] if i < len(review_by_hook) else []
+        hook["lyrics_review"] = [
+            {"start": round(max(r["start"], hook["start"]), 2),
+             "end": round(min(r["end"], hook["end"]), 2)}
+            for r in ranges if r["start"] < hook["end"] and r["end"] > hook["start"]
+        ]
+        if transcription_error:
+            hook["lyrics_status"] = "error"
+        elif not get_words:
+            hook["lyrics_status"] = "simulated"
+        elif hook["lyrics_review"]:
+            hook["lyrics_status"] = "needs_review"
+        else:
+            hook["lyrics_status"] = "ready" if hook["has_vocals"] else "no_vocals"
 
     def f(x):
         x["hooks"] = new_hooks
@@ -508,7 +533,8 @@ def _step_render(job):
             finish(i, True, None)
         except Exception as e:
             _log(job.id, "[%s] %s\n%s" % (c["id"], e, traceback.format_exc()))
-            finish(i, False, str(e) or e.__class__.__name__)
+            message = str(e) if isinstance(e, ValueError) else "Clipul nu a putut fi randat. Vezi error.log."
+            finish(i, False, message)
 
     if render_clip is None:
         for i in range(total):
@@ -522,7 +548,13 @@ def _step_render(job):
 
     _finalize_outputs(job)
     ok = sum(1 for c in job.snapshot()["clips"] if c["status"] == "ok")
-    job.update(step="done", percent=100, text="Gata: %d clipuri generate" % ok)
+    if not total:
+        message = "Niciun șablon disponibil pentru momentele găsite. Verifică versurile sau adaugă-le manual."
+    elif ok < total:
+        message = f"Gata: {ok} din {total} clipuri generate. Verifică erorile de pe carduri."
+    else:
+        message = f"Gata: {ok} clipuri generate"
+    job.update(step="done", percent=100, text=message)
 
 
 # --------------------------------------------------------------------------

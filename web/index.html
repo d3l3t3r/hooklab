@@ -201,7 +201,9 @@ section { margin-top: 56px; }
   <section id="secProgress" hidden>
     <div class="sec-head">
       <div class="label">02 · <b>ANALIZA</b></div>
-      <div class="label" id="statusText"></div>
+      <div class="label" id="statusText" role="status"></div>
+      <div class="label" id="revisionStatus" role="status" hidden></div>
+      <div class="label status-err" id="connectionStatus" role="status" hidden></div>
     </div>
     <div class="segs"><div class="seg"><i></i></div><div class="seg"><i></i></div><div class="seg"><i></i></div><div class="seg"><i></i></div></div>
     <div class="steps" id="steps"></div>
@@ -310,6 +312,7 @@ section { margin-top: 56px; }
     formMsg("");
     var f = mp3.files[0];
     if (!f) return formMsg("Alege un fișier mp3.");
+    if (!f.size) return formMsg("Fișierul mp3 e gol.");
     if (!/\.mp3$/i.test(f.name)) return formMsg("Fișierul piesei trebuie să fie .mp3.");
     if (f.size > 50 * 1048576) return formMsg("Fișierul mp3 e prea mare (maximum 50 MB).");
     if (MODE === "fake") return startFake();
@@ -347,13 +350,17 @@ section { margin-top: 56px; }
     state.job = job;
     var st = job.status || {}, step = st.step || "queued", p = Number(st.percent) || 0;
     var running = step !== "done" && step !== "error";
-    busy(running && MODE !== "demo");
+    busy((running || job.revision?.status === "pending") && MODE !== "demo");
     setLiquid(p, running);
 
     // progres
     $("secProgress").hidden = false;
     $("statusText").textContent = st.text || "";
     $("statusText").className = "label" + (step === "error" ? " status-err" : "");
+    var revision = job.revision || {};
+    $("revisionStatus").hidden = !revision.message;
+    $("revisionStatus").textContent = revision.message || "";
+    $("revisionStatus").className = "label" + (revision.status === "error" ? " status-err" : "");
     var segs = document.querySelectorAll(".seg i"), idx = ORDER.indexOf(step);
     var html = "";
     STEPS.forEach(function (s, i) {
@@ -406,6 +413,16 @@ section { margin-top: 56px; }
               '<div><div class="label" data-f="co"></div><div class="bar"><i data-f="coBar"></i></div></div>' +
             "</div>" +
             '<button class="btn gold" type="button" data-f="play">▶ ASCULTĂ MOMENTUL</button>' +
+            '<p data-f="lyrics"></p><p class="label status-err" data-f="review" role="status" hidden></p>' +
+            '<details data-f="editor" hidden><summary>Corectează intervalul și versurile</summary>' +
+              '<label>Start (s) <input data-edit="start" type="number" min="0" step="0.01"></label> ' +
+              '<label>Final (s) <input data-edit="end" type="number" min="0" step="0.01"></label>' +
+              '<label class="label">Câte un cuvânt pe rând: start în secunde, final în secunde, cuvânt.' +
+                '<textarea data-edit="words" rows="5" spellcheck="false" style="display:block;width:100%"></textarea>' +
+              '</label><button class="btn" type="button" data-edit="preview">Ascultă intervalul</button> ' +
+              '<button class="btn" type="button" data-edit="restore">Încarcă propunerea automată</button> ' +
+              '<button class="btn gold" type="button" data-edit="save">Salvează și regenerează</button>' +
+              '<div class="label status-err" role="status" data-edit="error"></div></details>' +
             '<div class="clips" data-f="clips"></div>' +
             '<div class="label note" data-f="note" hidden></div>' +
           "</div>" +
@@ -413,6 +430,7 @@ section { margin-top: 56px; }
       );
       card.querySelector(".hook-head").addEventListener("click", function () { card.classList.toggle("closed"); });
       card.querySelector('[data-f="play"]').addEventListener("click", function () { togglePlay(card, key); });
+      wireEditor(card, key);
       $("hooks").appendChild(card);
       state.hookEls[key] = card;
       // apar pe rând, la 120 ms
@@ -427,6 +445,28 @@ section { margin-top: 56px; }
     if (h.suggested) meta += " · RECOMANDAT: " + String(h.suggested).toUpperCase();
     f("meta").textContent = meta;
     f("reason").textContent = h.reason ? h.reason.charAt(0).toUpperCase() + h.reason.slice(1) + "." : "";
+    f("lyrics").textContent = (h.words || []).map(function (w) { return w.word; }).join(" ");
+    var ranges = (h.lyrics_review || []).map(function (r) {
+      return r.start.toFixed(2) + "–" + r.end.toFixed(2) + " s";
+    });
+    var notices = {
+      needs_review: "Verificare manuală necesară: " + ranges.join(", "),
+      error: "Transcrierea a eșuat. Poți adăuga versurile manual.",
+      simulated: "Versuri de probă. Verifică sau corectează înainte de export.",
+      no_vocals: "Nu sunt suficiente cuvinte detectate pentru karaoke."
+    };
+    f("review").textContent = notices[h.lyrics_status] || "";
+    f("review").hidden = !f("review").textContent;
+    if (h.lyrics_status === "needs_review" && job.song) {
+      (h.lyrics_review || []).forEach(function (range) {
+        var cue = el('<button class="btn" type="button"></button>');
+        cue.textContent = "Ascultă " + range.start.toFixed(2) + "–" + range.end.toFixed(2) + " s";
+        cue.addEventListener("click", function () { togglePlay(card, key, range); });
+        f("review").append(" ", cue);
+      });
+    }
+    f("editor").hidden = MODE !== "live" || job.status.step !== "done";
+    f("editor").querySelector('[data-edit="save"]').disabled = job.revision?.status === "pending";
     if (card._counted) f("score").textContent = num(h.score);
     f("rep").textContent = "REPETIȚIE · " + num(h.repetition);
     f("en").textContent = "ENERGIE · " + num(h.energy);
@@ -460,9 +500,72 @@ section { margin-top: 56px; }
 
   var TEMPLATE_NAMES = { karaoke: "Karaoke", pov: "POV", beatcut: "Beatcut" };
 
+  async function revise(path, method, data) {
+    var job = state.job;
+    var response = await fetch("/jobs/" + encodeURIComponent(job.job_id) + path, {
+      method: method, headers: { "Content-Type": "application/json" },
+      body: data ? JSON.stringify(data) : undefined
+    });
+    var result = await response.json().catch(function () { return {}; });
+    if (!response.ok) throw new Error(typeof result.detail === "string" ? result.detail : "Verifică datele și încearcă din nou.");
+    if (result.status === "pending") job.revision = result;
+    poll(job.job_id);
+    return result;
+  }
+
+  function wireEditor(card, key) {
+    var editor = card.querySelector('[data-f="editor"]');
+    function field(name) { return editor.querySelector('[data-edit="' + name + '"]'); }
+    function load(hook) {
+      field("start").value = hook.start;
+      field("end").value = hook.end;
+      field("words").value = (hook.words || []).map(function (w) {
+        return w.start + " " + w.end + " " + w.word;
+      }).join("\n");
+    }
+    editor.addEventListener("toggle", function () {
+      if (editor.open && !editor.dataset.loaded) {
+        load(card._hook);
+        editor.dataset.loaded = "1";
+      }
+    });
+    field("restore").addEventListener("click", function () { load(card._hook.automatic || card._hook); });
+    function bounds() {
+      var start = field("start").valueAsNumber, end = field("end").valueAsNumber;
+      if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || end <= start || end > state.job.duration) {
+        throw new Error("Alege un interval valid în interiorul piesei.");
+      }
+      return {start: start, end: end};
+    }
+    field("preview").addEventListener("click", function () {
+      try { field("error").textContent = ""; togglePlay(card, key, bounds()); }
+      catch (error) { field("error").textContent = error.message; }
+    });
+    field("save").addEventListener("click", async function () {
+      try {
+        var edit = bounds();
+        edit.words = field("words").value.split(/\r?\n/).filter(function (line) { return line.trim(); }).map(function (line) {
+          var parts = line.trim().match(/^(\d+(?:[.,]\d+)?)\s+(\d+(?:[.,]\d+)?)\s+(.+)$/);
+          if (!parts) throw new Error("Folosește câte un rând de forma: 12.30 12.60 cuvânt");
+          return {start: Number(parts[1].replace(",", ".")), end: Number(parts[2].replace(",", ".")), word: parts[3]};
+        });
+        field("error").textContent = "";
+        field("save").disabled = true;
+        var result = await revise("/hooks/" + key, "PATCH", edit);
+        if (result.status !== "pending") {
+          field("error").textContent = result.message;
+          field("save").disabled = false;
+        }
+      } catch (error) {
+        field("error").textContent = error.message;
+        field("save").disabled = false;
+      }
+    });
+  }
+
   function renderClip(job, c, box) {
     var old = state.clipEls[c.id];
-    var sig = c.status + "|" + c.file + "|" + c.caption;
+    var sig = c.status + "|" + c.file + "|" + c.caption + "|" + c.error;
     if (old && old._sig === sig) return;
     var name = TEMPLATE_NAMES[c.template] || c.template || "Clip";
     var frame;
@@ -486,6 +589,17 @@ section { margin-top: 56px; }
       "</div>"
     );
     node._sig = sig;
+    if (c.status === "error" && MODE === "live") {
+      var retry = el('<button class="btn" type="button">Reîncearcă acest clip</button>');
+      var note = el('<div class="label status-err" role="status"></div>');
+      node.querySelector(".info").append(retry, note);
+      retry.addEventListener("click", async function () {
+        retry.disabled = true;
+        try { await revise("/clips/" + encodeURIComponent(c.id) + "/retry", "POST"); }
+        catch (error) { note.textContent = error.message; }
+        finally { retry.disabled = false; }
+      });
+    }
     var v = node.querySelector("video");
     if (v) v.addEventListener("error", function () { v.hidden = true; node.querySelector(".ph").hidden = false; });
     node.querySelector("[data-copy]").addEventListener("click", function (e) {
@@ -516,7 +630,7 @@ section { margin-top: 56px; }
   }
 
   // ---------- ▶ ASCULTĂ MOMENTUL ----------
-  var player = new Audio(), playing = null;
+  var player = new Audio(), playing = null, playEnd = null;
   player.preload = "none";
   function stopPlay() {
     player.pause();
@@ -524,23 +638,33 @@ section { margin-top: 56px; }
     playing = null;
   }
   player.addEventListener("timeupdate", function () {
-    if (playing && player.currentTime >= playing._hook.end) stopPlay();
+    if (playing && player.currentTime >= playEnd) stopPlay();
   });
   player.addEventListener("ended", stopPlay);
-  function togglePlay(card) {
-    if (playing === card) return stopPlay();
+  function togglePlay(card, key, selection) {
+    if (playing === card && !selection) return stopPlay();
     stopPlay();
     var src = url(state.job && state.job.song);
     if (!src) return;
     if (player.getAttribute("src") !== src) player.src = src;
-    var h = card._hook, start = function () {
+    var h = selection || card._hook, start = function () {
+      if (playing !== card) return;
       player.currentTime = h.start;
-      player.play().catch(function () { stopPlay(); });
+      player.play().catch(function () { playbackError(card); stopPlay(); });
     };
     playing = card;
+    playEnd = h.end;
     card.querySelector('[data-f="play"]').textContent = "■ OPREȘTE";
     if (player.readyState >= 1) start(); else player.addEventListener("loadedmetadata", start, { once: true }), player.load();
   }
+  function playbackError(card) {
+    var message = card.querySelector('[data-f="review"]');
+    message.textContent = "Piesa nu a putut fi redată.";
+    message.hidden = false;
+  }
+  player.addEventListener("error", function () {
+    if (playing) { playbackError(playing); stopPlay(); }
+  });
 
   // ---------- serverul ----------
   var pollTimer = null;
@@ -553,12 +677,15 @@ section { margin-top: 56px; }
         return r.json();
       })
       .then(function (job) {
+        $("connectionStatus").hidden = true;
         render(job);
         var step = job.status && job.status.step;
-        if (step !== "done" && step !== "error") pollTimer = setTimeout(function () { poll(id); }, 1000);
+        if ((step !== "done" && step !== "error") || job.revision?.status === "pending") pollTimer = setTimeout(function () { poll(id); }, 1000);
       })
       .catch(function (err) {
         if (err && err.fatal) { busy(false); formMsg(err.fatal); setLiquid(null, false); return; }
+        $("connectionStatus").hidden = false;
+        $("connectionStatus").textContent = "Conexiunea cu serverul a fost întreruptă. Reîncercăm automat…";
         pollTimer = setTimeout(function () { poll(id); }, 2000);
       });
   }
