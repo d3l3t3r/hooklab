@@ -11,6 +11,7 @@ import mimetypes
 import os
 import re
 import shutil
+import subprocess
 import tempfile
 import threading
 import traceback
@@ -39,6 +40,7 @@ MAX_BYTES = 50 * 1024 * 1024
 LANGUAGES = ("ro", "en", "auto")
 VIBES = ("auto", "party", "summer", "sad", "night", "love")
 FONTS = ("montserrat", "anton")
+VIDEO_SOURCES = ("original", "library", "both")
 JOB_ID_RE = re.compile(r"^[A-Za-z0-9_-]+$")
 
 mimetypes.add_type("video/mp4", ".mp4")
@@ -71,6 +73,15 @@ app = FastAPI(title="HookLab", lifespan=lifespan)
 
 def _worker(job_id):
     try:
+        job = pipeline.read_job(job_id)
+        if job.get("source_video"):
+            pipeline._Job(job_id).update(text="Se extrage sunetul din video…")
+            try:
+                _extract_video_audio(job)
+            except (OSError, ValueError, subprocess.SubprocessError):
+                pipeline._log(job_id, traceback.format_exc())
+                pipeline.fail(job_id, "Video-ul nu a putut fi citit. Încarcă un MP4 cu imagine și pistă audio.")
+                return
         pipeline.run_job(job_id)
     except BaseException:
         # run_job prinde deja orice Exception; aici e plasa de siguranță
@@ -81,6 +92,26 @@ def _worker(job_id):
             pass
     finally:
         _RUN_LOCK.release()      # oricum s-ar termina pipeline-ul
+
+
+def _extract_video_audio(job):
+    source = str(ROOT / job["source_video"])
+    result = subprocess.run(
+        ["ffprobe", "-v", "error", "-f", "mov", "-protocol_whitelist", "file",
+         "-show_entries", "stream=codec_type:stream_disposition=attached_pic", "-of", "json", source],
+        capture_output=True, check=True, timeout=30,
+    )
+    streams = json.loads(result.stdout)["streams"]
+    if not any(s["codec_type"] == "video" and not s.get("disposition", {}).get("attached_pic") for s in streams):
+        raise ValueError("MP4 fără pistă video.")
+    if not any(s["codec_type"] == "audio" for s in streams):
+        raise ValueError("MP4 fără pistă audio.")
+    subprocess.run(
+        ["ffmpeg", "-v", "error", "-y", "-f", "mov", "-protocol_whitelist", "file",
+         "-i", source, "-map", "0:a:0", "-vn", "-c:a", "libmp3lame", "-q:a", "2",
+         str(ROOT / job["song"])],
+        capture_output=True, check=True, timeout=120,
+    )
 
 
 def _save(upload, dest):
@@ -111,6 +142,7 @@ def create_job(
     language: str = Form("auto"),
     vibe: str = Form("auto"),
     font: str = Form("montserrat"),
+    source_mode: str = Form("library"),
 ):
     if not _RUN_LOCK.acquire(blocking=False):
         raise HTTPException(409, "Se lucrează deja la o piesă. Așteaptă să se termine.")
@@ -118,9 +150,13 @@ def create_job(
     out_dir = None
     try:
         if not _has_file(mp3):
-            raise HTTPException(400, "Alege un fișier mp3.")
-        if not mp3.filename.lower().endswith(".mp3"):
-            raise HTTPException(400, "Fișierul piesei trebuie să fie .mp3.")
+            raise HTTPException(400, "Alege un fișier MP3 sau MP4.")
+        extension = Path(mp3.filename).suffix.lower()
+        if extension not in (".mp3", ".mp4"):
+            raise HTTPException(400, "Fișierul trebuie să fie MP3 sau MP4.")
+        video = extension == ".mp4"
+        if source_mode not in VIDEO_SOURCES or (not video and source_mode != "library"):
+            raise HTTPException(400, "Sursa video aleasă nu este disponibilă pentru acest fișier.")
         has_lyrics = _has_file(lyrics_txt)
         if has_lyrics and not lyrics_txt.filename.lower().endswith(".txt"):
             raise HTTPException(400, "Fișierul cu versuri trebuie să fie .txt.")
@@ -140,11 +176,11 @@ def create_job(
         out_dir = ROOT / "outputs" / job_id
         out_dir.mkdir(parents=True)
 
-        size = _save(mp3, out_dir / "song.mp3")
+        size = _save(mp3, out_dir / ("source.mp4" if video else "song.mp3"))
         if size > MAX_BYTES:
-            raise HTTPException(400, "Fișierul mp3 e prea mare (maximum 50 MB).")
+            raise HTTPException(400, "Fișierul e prea mare (maximum 50 MB).")
         if size == 0:
-            raise HTTPException(400, "Fișierul mp3 e gol.")
+            raise HTTPException(400, "Fișierul încărcat e gol.")
         if has_lyrics:
             size = _save(lyrics_txt, out_dir / "lyrics.txt")
             if size > MAX_BYTES:
@@ -157,6 +193,9 @@ def create_job(
             artist=artist.strip(), title=title.strip(),
             language=language, vibe=vibe, font=font,
         )
+        data["source_mode"] = source_mode
+        if video:
+            data["source_video"] = f"outputs/{job_id}/source.mp4"
         pipeline.write_job(job_id, data)
 
         threading.Thread(target=_worker, args=(job_id,), daemon=True).start()
@@ -196,6 +235,10 @@ class HookEdit(BaseModel):
     start: FiniteFloat
     end: FiniteFloat
     words: list[TimedWord] = Field(max_length=250)
+
+
+class ClipSelection(BaseModel):
+    keep: bool
 
 
 def _regenerate(job_id, original, edited, targets, render_clip):
@@ -272,9 +315,12 @@ def _queue_revision(job_id, hook_index=None, edit=None, clip_id=None):
             if not words and any(c["template"] == "karaoke" for c in targets):
                 raise HTTPException(400, "Adaugă cuvinte cu timpi pentru clipul karaoke existent.")
             if not targets and words:
-                backgrounds = pipeline._pool(edited["vibe"])
-                targets = [{"id": f"manual_{hook_index}", "hook_index": hook_index,
-                            "template": "karaoke", "backgrounds": backgrounds[:1], "credits": None}]
+                targets = pipeline._plan_clips(
+                    job_id, [hook], render.TEMPLATES, edited["captions"], edited["pov_texts"],
+                    edited["vibe"], edited.get("source_video"), edited.get("source_mode", "library"),
+                )
+                for clip in targets:
+                    clip["id"] = f'manual_{hook_index}_{clip["source"]}_{clip["template"]}'
         if not targets:
             if edit is None:
                 raise HTTPException(404, "Clipul nu există.")
@@ -307,6 +353,27 @@ def retry_clip(job_id: str, clip_id: str):
     return _queue_revision(job_id, clip_id=clip_id)
 
 
+@app.patch("/jobs/{job_id}/clips/{clip_id}/selection")
+def select_clip(job_id: str, clip_id: str, selection: ClipSelection):
+    if not JOB_ID_RE.fullmatch(job_id):
+        raise HTTPException(404, "Jobul nu există.")
+    if not _RUN_LOCK.acquire(blocking=False):
+        raise HTTPException(409, "Există o procesare în curs. Încearcă din nou după ce se termină.")
+    try:
+        try:
+            data = pipeline.read_job(job_id)
+        except FileNotFoundError:
+            raise HTTPException(404, "Jobul nu există.")
+        clip = next((clip for clip in data["clips"] if clip["id"] == clip_id), None)
+        if clip is None or clip["status"] != "ok":
+            raise HTTPException(404, "Clipul nu este disponibil pentru selecție.")
+        clip["keep"] = selection.keep
+        pipeline.write_job(job_id, data)
+        return {"keep": selection.keep}
+    finally:
+        _RUN_LOCK.release()
+
+
 def _ascii(text, camel=False):
     """Fără diacritice, spații sau alte caractere speciale."""
     text = unicodedata.normalize("NFKD", text or "")
@@ -333,12 +400,16 @@ def _zip_response(data, fallback_dir, zip_name):
     entries = []                      # (cale pe disc, nume în ZIP)
     used = set()
     for c in data.get("clips", []):
+        if c.get("keep") is False:
+            continue
         video = _safe_file(c.get("file")) if c.get("status") == "ok" else None
         if video is None:
             continue
         idx = c.get("hook_index", 0)
         label = _ascii(hooks[idx].get("label"), camel=True) if idx < len(hooks) else ""
         base = "%s_%s_%s" % (artist, label or "Hook%d" % (idx + 1), c.get("template", "clip"))
+        if data.get("source_mode") == "both":
+            base += "_" + c.get("source", "library")
         name, n = base, 1
         while name.lower() in used:
             n += 1

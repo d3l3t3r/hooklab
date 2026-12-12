@@ -10,9 +10,11 @@ import importlib
 import json
 import os
 import random
+import re
 import threading
 import time
 import traceback
+import unicodedata
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
@@ -250,7 +252,9 @@ def _credits_text(d, clip, rows):
     lines.append("Piesa: %s" % (song or "-"))
     lines.append("")
     lines.append("Fundaluri video:")
-    for bg in clip.get("backgrounds", []):
+    if clip.get("source") == "original":
+        lines.append("- Video original încărcat.")
+    for bg in [] if clip.get("source") == "original" else clip.get("backgrounds", []):
         parts = bg.replace("\\", "/").split("/")
         name = parts[-1]
         vibe = parts[-2] if len(parts) > 1 else ""
@@ -307,44 +311,71 @@ def _pool(vibe):
     return files
 
 
-def _plan_clips(job_id, hooks, templates, captions, pov_texts, vibe):
-    pool = _pool(vibe)
+def _keywords(text):
+    normalized = unicodedata.normalize("NFKD", text.casefold())
+    return set(re.findall(r"[^\W\d_]{3,}", "".join(c for c in normalized if not unicodedata.combining(c))))
+
+
+def _match_backgrounds(hook, pool, catalog, credits):
+    words = _keywords(" ".join(w["word"] for w in hook.get("words", [])))
+    if not words or hook.get("lyrics_status") in ("error", "simulated"):
+        return pool
+    ranked = []
+    for path in catalog:
+        filename = Path(path).name
+        meta = credits.get((filename, Path(path).parent.name)) or credits.get(filename) or {}
+        keywords = _keywords(Path(path).stem + " " + (meta.get("tags") or ""))
+        score = len(words & keywords)
+        if score:
+            ranked.append((score, path))
+    ranked.sort(key=lambda result: -result[0])
+    return [path for _, path in ranked] or pool
+
+
+def _plan_clips(job_id, hooks, templates, captions, pov_texts, vibe,
+                source_video=None, source_mode="library"):
+    include_library = source_mode in ("library", "both")
+    pool = _pool(vibe) if include_library else []
+    catalog = list(dict.fromkeys(pool + [
+        _rel(path) for path in sorted((ROOT / "assets/backgrounds").rglob("*.mp4"))
+    ])) if include_library else []
+    credits = _load_credits() if catalog else {}
     clips = []
     pos = 0       # fiecare clip simplu primește alt fundal
     pov_n = 0
+    caption_n = 0
     for hook in hooks:
+        matches = _match_backgrounds(hook, pool, catalog, credits)
         for tpl in DEFAULT_TEMPLATES:
             if tpl == "karaoke" and not hook.get("has_vocals"):
                 tpl = "pov"
             if tpl not in templates:
                 continue
-            n = len(clips)
-            cid = "clip_%02d" % (n + 1)
-            if tpl == "beatcut":
-                if len(pool) >= 5:
-                    bgs = random.sample(pool, 5)
-                else:
-                    bgs = [pool[i % len(pool)] for i in range(5)] if pool else []
-            else:
-                bgs = [pool[pos % len(pool)]] if pool else []
-                pos += 1
             pov_text = None
             if tpl == "pov":
                 pov_text = pov_texts[pov_n % len(pov_texts)] if pov_texts else ""
                 pov_n += 1
-            clips.append({
-                "id": cid,
-                "hook_index": hook["index"],
-                "template": tpl,
-                "file": "outputs/%s/%s.mp4" % (job_id, cid),
-                "credits": "outputs/%s/%s_credits.txt" % (job_id, cid),
-                "caption": captions[n % len(captions)] if captions else "",
-                "pov_text": pov_text,
-                "score": hook.get("score"),
-                "status": "pending",
-                "error": None,
-                "backgrounds": bgs,
-            })
+            variants = []
+            if source_video and source_mode in ("original", "both") and tpl != "beatcut":
+                variants.append(("original", [source_video]))
+            if include_library:
+                if tpl == "beatcut":
+                    bgs = [matches[(pos + i) % len(matches)] for i in range(5)] if matches else []
+                else:
+                    bgs = [matches[pos % len(matches)]] if matches else []
+                pos += 1
+                variants.append(("library", bgs))
+            caption = captions[caption_n % len(captions)] if captions else ""
+            caption_n += bool(variants)
+            for source, backgrounds in variants:
+                cid = f"clip_{len(clips) + 1:02d}"
+                clips.append({
+                    "id": cid, "hook_index": hook["index"], "template": tpl, "source": source,
+                    "file": f"outputs/{job_id}/{cid}.mp4",
+                    "credits": f"outputs/{job_id}/{cid}_credits.txt",
+                    "caption": caption, "pov_text": pov_text, "score": hook.get("score"),
+                    "status": "pending", "error": None, "backgrounds": backgrounds,
+                })
     return clips
 
 
@@ -492,15 +523,19 @@ def _step_render(job):
         job.simulate("render")
 
     clips = _plan_clips(job.id, d["hooks"], templates, d["captions"],
-                        d["pov_texts"], d["vibe"])
+                        d["pov_texts"], d["vibe"], d.get("source_video"),
+                        d.get("source_mode", "library"))
     total = len(clips)
 
     def put(x):
         x["clips"] = clips
+        x["status"]["clips_total"] = total
+        x["status"]["clips_finished"] = 0
     job.update(put, step="render", percent=50,
                text="Se generează clipul 1 din %d" % total)
 
-    state = {"done": 0}
+    state = {"done": 0, "rendered": 0}
+    render_started = time.monotonic()
 
     def finish(i, ok, error):
         def f(x):
@@ -512,6 +547,7 @@ def _step_render(job):
             if not ok:
                 c["credits"] = None
             state["done"] += 1
+            state["rendered"] += int(ok and render_clip is not None)
         # procentul și textul se calculează după ce clipul e numărat
         with _JOB_LOCK:
             f(job.data)
@@ -519,6 +555,9 @@ def _step_render(job):
             st = job.data["status"]
             st["percent"] = 50 + int(n * 50 / total) if total else 100
             st["text"] = "Se generează clipul %d din %d" % (min(n + 1, total), total)
+            st["clips_finished"] = n
+            if state["rendered"]:
+                st["eta_seconds"] = round((time.monotonic() - render_started) * (total - n) / n)
             _write_atomic(job_file(job.id), job.data)
 
     def work(i):
@@ -554,7 +593,7 @@ def _step_render(job):
         message = f"Gata: {ok} din {total} clipuri generate. Verifică erorile de pe carduri."
     else:
         message = f"Gata: {ok} clipuri generate"
-    job.update(step="done", percent=100, text=message)
+    job.update(lambda x: x["status"].pop("eta_seconds", None), step="done", percent=100, text=message)
 
 
 # --------------------------------------------------------------------------

@@ -256,7 +256,7 @@ def make_captions(lyrics_text, language, vibe=None, artist="", title=""):
             "source": "api",
         }
     except Exception as e:  # fără internet, fără credit, timeout, JSON greșit
-        print("[captions] rezervă:", type(e).__name__, e)
+        print("[captions] fallback:", type(e).__name__, ascii(str(e)))
         return fallback(lang, given, artist, title)
 
 

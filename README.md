@@ -16,7 +16,8 @@ Acest fișier e **contractul tehnic**. Claude Code îl citește la începutul fi
 
 | Câmp | Obligatoriu | Valori |
 | --- | --- | --- |
-| `mp3` | da | fișier `.mp3`, maximum 50 MB, minimum 30 de secunde |
+| `mp3` | da | fișier `.mp3` sau `.mp4`, maximum 50 MB, minimum 30 de secunde. MP4-ul trebuie să aibă imagine și sunet |
+| `source_mode` | nu | `library` (implicit pentru API), `original` sau `both`. Ultimele două cer un MP4 |
 | `lyrics_txt` | nu | fișier `.txt` cu versurile corecte |
 | `artist` | nu | text, de exemplu „Nume Artist” |
 | `title` | nu | text, de exemplu „Titlul piesei” |
@@ -25,7 +26,7 @@ Acest fișier e **contractul tehnic**. Claude Code îl citește la începutul fi
 | `font` | nu | `montserrat` sau `anton` pentru karaoke (implicit `montserrat`) |
 
 **Output (în `outputs/<job_id>/`):**
-- Până la 9 clipuri MP4 în planul complet, pentru 3 hook-uri și șabloanele `karaoke`, `pov`, `beatcut`. Versiunea curentă exportă karaoke pentru momentele cu voce. Fiecare clip are 1080×1920, 30 fps și 8–20 secunde;
+- Planul complet include 3 hook-uri și șabloanele `karaoke`, `pov`, `beatcut`. Versiunea curentă exportă karaoke pentru momentele cu voce, până la 3 clipuri pentru o sursă sau 6 pentru ambele surse. Fiecare clip are 1080×1920, 30 fps și 8–20 secunde;
 - lângă fiecare clip, `clip_XX_credits.txt` cu sursa fundalului;
 - `texte.txt` cu toate caption-urile și hashtag-urile;
 - `job.json` cu tot ce s-a calculat (formatul din `fake_job.json`);
@@ -201,7 +202,7 @@ Pentru fiecare clip, `clip_XX_credits.txt` conține: piesa (artist, titlu), fund
 | `/outputs/...`, `/backup/...` | – | fișierele, `.mp4` ca `video/mp4` și `.mp3` ca `audio/mpeg`, **cu suport pentru cereri Range (206)** |
 
 - Erorile: cod HTTP potrivit și `{"detail": "mesaj scurt în română"}`. 400 = fișier greșit sau prea mare, 404 = job inexistent, 409 = „Se lucrează deja la o piesă. Așteaptă să se termine.”
-- Fișierele urcate se salvează cu nume fixe: `song.mp3`, `lyrics.txt`.
+- Fișierele urcate se salvează cu nume fixe: `song.mp3` pentru audio, `source.mp4` pentru video și `lyrics.txt` pentru versurile opționale. Pentru video, `song.mp3` este extras automat.
 - O piesă mai scurtă de 30 de secunde: `status.step = "error"`, `status.text = "Piesa e prea scurtă (minimum 30 de secunde)."`
 - În ZIP, clipurile primesc nume citibile: `<Artist>_<Label>_<sablon>.mp4` (fără spații și diacritice; dacă nu e artist, `HookLab`). Dacă un nume se repetă (de exemplu două clipuri POV pe un hook fără voce), al doilea primește `_2`.
 
@@ -276,6 +277,13 @@ Un singur accent: auriul apare **doar** pe butonul principal, pe Hook Score, pe 
 - Salvarea verifică intervalul de 8–20 s și timpii cuvintelor. Regenerează clipurile momentului cu șabloanele, fundalurile și setările jobului. Dacă regenerarea eșuează, versiunea anterioară rămâne disponibilă. Un clip eșuat poate fi reîncercat individual. Dacă pagina pierde legătura cu serverul, afișează un mesaj și încearcă automat să reia actualizarea.
 - API: `PATCH /jobs/{job_id}/hooks/{hook_index}` primește `{start, end, words: [{word, start, end}]}`. `POST /jobs/{job_id}/clips/{clip_id}/retry` reîncearcă un clip. Pentru o regenerare, `GET /jobs/{job_id}` include `revision.status` (`pending`, `ok` sau `error`) și `revision.message`. Starea versurilor pe moment este `lyrics_status` (`ready`, `no_vocals`, `needs_review`, `error`, `simulated` sau `manual`). `lyrics_review` conține intervalele de verificat.
 - `assets/chorus.txt` conține repere manuale pentru testul detecției refrenelor. La upload poți furniza separat un fișier de versuri pentru a îmbunătăți transcrierea automată.
+
+### 8.5 Upload video, previzualizare și selecție
+
+- Pentru un MP4, formularul oferă **Video original**, **Fundaluri din bibliotecă** sau **Ambele variante**. Serverul păstrează video-ul și extrage audio pentru detecție și transcriere. Playback-ul unui hook și editorul folosesc aceeași axă de timp în secunde.
+- **Video original** decupează segmentul video la aceiași timpi ca sunetul și îl încadrează vertical, cu crop centrat. **Bibliotecă** caută în MP4-urile din `assets/backgrounds/`. Compară cuvintele transcrise cu numele fișierelor și cu coloana opțională `tags` din `assets/credits.csv`. Dacă nu găsește o potrivire sau versurile sunt simulate, folosește fundaluri după vibe. Biblioteca locală poate fi folosită și cu un MP3.
+- **Ambele variante** face un clip pe fiecare sursă disponibilă. Cardurile au etichetă de sursă și player. Editează intervalul și versurile pentru a regenera variantele momentului. Bifează **Păstrează în ZIP** la clipurile dorite. Selecția se salvează prin `PATCH /jobs/{job_id}/clips/{clip_id}/selection` cu `{"keep": true}` sau `false`.
+- În etapa de randare sunt afișate numărul de clipuri procesate și totalul. Estimarea timpului rămas apare după primul export reușit și se actualizează pe măsură ce se termină clipurile. Când biblioteca nu are un MP4 disponibil, cardul variantei respective afișează eroarea. Varianta originală poate fi exportată în continuare.
 
 ## 9. Modurile de lucru
 

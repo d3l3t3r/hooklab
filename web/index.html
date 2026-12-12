@@ -175,10 +175,10 @@ section { margin-top: 56px; }
     <div class="sec-head"><div class="label">01 · <b>PIESA</b></div></div>
     <form class="card form" id="form" autocomplete="off">
       <label class="drop" id="drop">
-        <input type="file" id="mp3" name="mp3" accept=".mp3,audio/mpeg" hidden>
+        <input type="file" id="mp3" name="mp3" accept=".mp3,.mp4,audio/mpeg,video/mp4" hidden>
         <div class="ico">♪</div>
         <div>
-          <div class="name" id="mp3Name">Alege piesa (.mp3)</div>
+          <div class="name" id="mp3Name">Alege un MP3 sau MP4</div>
           <div class="meta" id="mp3Meta">trage fișierul aici sau apasă · maximum 50 MB, minimum 30 s</div>
         </div>
       </label>
@@ -198,6 +198,13 @@ section { margin-top: 56px; }
         <label class="field"><span class="label">Font (opțional)</span>
           <select name="font"><option value="montserrat">Montserrat</option><option value="anton">Anton</option></select>
         </label>
+        <label class="field" id="videoSourceField" hidden><span class="label">Sursă clipuri</span>
+          <select name="source_mode" id="videoSource" disabled>
+            <option value="original">Video original</option>
+            <option value="library">Fundaluri din bibliotecă</option>
+            <option value="both">Ambele variante</option>
+          </select>
+        </label>
         <button class="btn gold big full" id="go" type="submit">GENEREAZĂ</button>
         <div class="form-msg full" id="formMsg" role="status"></div>
       </div>
@@ -209,6 +216,7 @@ section { margin-top: 56px; }
     <div class="sec-head">
       <div class="label">02 · <b>ANALIZA</b></div>
       <div class="label" id="statusText" role="status"></div>
+      <div class="label" id="renderProgress" role="status" hidden></div>
       <div class="label" id="revisionStatus" role="status" hidden></div>
       <div class="label status-err" id="connectionStatus" role="status" hidden></div>
     </div>
@@ -276,17 +284,22 @@ section { margin-top: 56px; }
   var mp3 = $("mp3"), drop = $("drop"), lyrics = $("lyrics");
 
   function showMp3(file) {
+    var video = !!file && /\.mp4$/i.test(file.name);
+    $("videoSourceField").hidden = !video;
+    $("videoSource").disabled = !video;
     if (!file) return;
     $("mp3Name").textContent = file.name;
     var mb = (file.size / 1048576).toFixed(1).replace(".", ",") + " MB";
     $("mp3Meta").textContent = mb + " · gata de analiză";
-    var a = new Audio();
+    var a = video ? document.createElement("video") : new Audio();
+    var previewUrl = URL.createObjectURL(file);
     a.preload = "metadata";
     a.onloadedmetadata = function () {
-      $("mp3Meta").textContent = mmss(a.duration).replace(/^0/, "") + " · " + mb + " · gata de analiză";
-      URL.revokeObjectURL(a.src);
+      if (mp3.files[0] === file) $("mp3Meta").textContent = mmss(a.duration).replace(/^0/, "") + " · " + mb + " · gata de analiză";
+      URL.revokeObjectURL(previewUrl);
     };
-    a.src = URL.createObjectURL(file);
+    a.onerror = function () { URL.revokeObjectURL(previewUrl); };
+    a.src = previewUrl;
   }
   mp3.addEventListener("change", function () { showMp3(mp3.files[0]); });
   ["dragenter", "dragover"].forEach(function (ev) {
@@ -318,10 +331,10 @@ section { margin-top: 56px; }
     e.preventDefault();
     formMsg("");
     var f = mp3.files[0];
-    if (!f) return formMsg("Alege un fișier mp3.");
-    if (!f.size) return formMsg("Fișierul mp3 e gol.");
-    if (!/\.mp3$/i.test(f.name)) return formMsg("Fișierul piesei trebuie să fie .mp3.");
-    if (f.size > 50 * 1048576) return formMsg("Fișierul mp3 e prea mare (maximum 50 MB).");
+    if (!f) return formMsg("Alege un fișier MP3 sau MP4.");
+    if (!f.size) return formMsg("Fișierul încărcat e gol.");
+    if (!/\.(mp3|mp4)$/i.test(f.name)) return formMsg("Fișierul trebuie să fie MP3 sau MP4.");
+    if (f.size > 50 * 1048576) return formMsg("Fișierul e prea mare (maximum 50 MB).");
     if (MODE === "fake") return startFake();
 
     busy(true);
@@ -364,6 +377,10 @@ section { margin-top: 56px; }
     $("secProgress").hidden = false;
     $("statusText").textContent = st.text || "";
     $("statusText").className = "label" + (step === "error" ? " status-err" : "");
+    $("renderProgress").hidden = step !== "render";
+    $("renderProgress").textContent = step === "render" ?
+      (st.clips_finished || 0) + " / " + (st.clips_total || 0) + " clipuri procesate" +
+      (st.eta_seconds > 0 ? " · aproximativ " + mmss(st.eta_seconds) + " rămas" : "") : "";
     var revision = job.revision || {};
     $("revisionStatus").hidden = !revision.message;
     $("revisionStatus").textContent = revision.message || "";
@@ -393,12 +410,13 @@ section { margin-top: 56px; }
     // ZIP + rezumat
     var clips = job.clips || [];
     var ok = clips.filter(function (c) { return c.status === "ok"; }).length;
+    var kept = clips.filter(function (c) { return c.status === "ok" && c.keep !== false; }).length;
     if (hooks.length && (clips.length || step === "done")) {
       $("foot").hidden = false;
-      $("footInfo").textContent = ok + " CLIPURI · 1080×1920 · CREDITE INCLUSE";
+      $("footInfo").textContent = kept + " / " + ok + " CLIPURI SELECTATE · 1080×1920";
       var zip = $("zip");
       zip.href = MODE === "demo" ? "/demo/zip" : MODE === "fake" ? "#" : "/jobs/" + encodeURIComponent(job.job_id) + "/zip";
-      zip.classList.toggle("off", !(step === "done" && ok > 0 && MODE !== "fake"));
+      zip.classList.toggle("off", !(step === "done" && kept > 0 && MODE !== "fake"));
     }
   }
 
@@ -619,9 +637,12 @@ section { margin-top: 56px; }
 
   function renderClip(job, c, box) {
     var old = state.clipEls[c.id];
-    var sig = c.status + "|" + c.file + "|" + c.caption + "|" + c.error;
+    var canSelect = MODE === "live" && job.status.step === "done" && job.revision?.status !== "pending";
+    var sig = JSON.stringify([c.status, c.file, c.caption, c.error, c.keep, c.source, canSelect]);
     if (old && old._sig === sig) return;
     var name = TEMPLATE_NAMES[c.template] || c.template || "Clip";
+    if (c.source === "original") name += " · Video original";
+    if (c.source === "library" && job.source_video) name += " · Bibliotecă";
     var frame;
     if (c.status === "ok") {
       frame = '<video controls playsinline preload="metadata" src="' + esc(url(c.file)) + '"></video>' +
@@ -643,6 +664,26 @@ section { margin-top: 56px; }
       "</div>"
     );
     node._sig = sig;
+    if (c.status === "ok" && c.file && MODE === "live") {
+      var choice = el('<label><input type="checkbox"> Păstrează în ZIP</label>');
+      var checkbox = choice.querySelector("input");
+      var selectionError = el('<div class="label status-err" role="status"></div>');
+      checkbox.checked = c.keep !== false;
+      checkbox.disabled = !canSelect;
+      choice.append(selectionError);
+      node.querySelector(".info").append(choice);
+      checkbox.addEventListener("change", async function () {
+        checkbox.disabled = true;
+        try {
+          await revise("/clips/" + encodeURIComponent(c.id) + "/selection", "PATCH", {keep: checkbox.checked});
+        } catch (error) {
+          selectionError.textContent = error.message;
+          checkbox.checked = c.keep !== false;
+        } finally {
+          checkbox.disabled = !canSelect;
+        }
+      });
+    }
     if (c.status === "error" && MODE === "live") {
       var retry = el('<button class="btn" type="button">Reîncearcă acest clip</button>');
       var note = el('<div class="label status-err" role="status"></div>');

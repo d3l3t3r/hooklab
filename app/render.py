@@ -44,7 +44,7 @@ def audio_filter(duration):
             "loudnorm=I=-14:TP=-1.5:LRA=11,aresample=44100")
 
 
-def check_clip(path):
+def check_clip(path, expected_duration=None):
     info = json.loads(_run("ffprobe", "-v", "error", "-show_streams", "-show_format",
                            "-of", "json", str(path)))
     streams = info.get("streams", [])
@@ -56,6 +56,8 @@ def check_clip(path):
     duration = float(info.get("format", {}).get("duration", 0))
     if not 8 - 1 / 30 <= duration <= 20 + 1 / 30:
         raise ValueError(f"Durata clipului este {duration:.2f} s. Intervalul acceptat este 8–20 s.")
+    if expected_duration is not None and abs(duration - expected_duration) > 0.15:
+        raise ValueError("Video-ul original nu acoperă tot intervalul ales.")
 
 
 def ass_header(styles):
@@ -137,6 +139,7 @@ def render_clip(job, hook_index, template, out_path, backgrounds, text=None):
 
     start = float(hook["start"])
     duration = float(hook["duration"])
+    original = str(backgrounds[0]) == job.get("source_video")
     if not 8 <= duration <= 20:
         raise ValueError("Durata hook-ului trebuie să fie între 8 și 20 de secunde.")
     destination = ROOT / out_path
@@ -154,13 +157,19 @@ def render_clip(job, hook_index, template, out_path, backgrounds, text=None):
                         f"subtitles={subtitle_path.name}{fonts}")
         if os.getenv("HOOKLAB_SAFEZONE") == "1":
             video_filter += ",drawbox=x=60:y=220:w=858:h=1280:color=red@0.8:t=4"
+        video_input = (
+            ["-f", "mov", "-protocol_whitelist", "file", "-ss", str(start)] if original
+            else ["-stream_loop", "-1", "-ss", f"{random.uniform(0, 5):.3f}"]
+        )
         command = [
             "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
-            "-stream_loop", "-1", "-ss", f"{random.uniform(0, 5):.3f}", "-i", str(backgrounds[0]),
+            *video_input, "-i", str(backgrounds[0]),
             "-ss", str(start), "-i", str(job["song"]), "-t", str(duration),
-            "-map", "0:v:0", "-map", "1:a:0", "-vf", video_filter,
+            "-map", "0:V:0", "-map", "1:a:0", "-vf", video_filter,
             "-af", audio_filter(duration),
         ]
+        if original:
+            command.append("-shortest")
         encoder = pick_encoder()
         try:
             _run(*command, "-c:v", encoder, *EXPORT_ARGS, str(destination))
@@ -168,7 +177,7 @@ def render_clip(job, hook_index, template, out_path, backgrounds, text=None):
             if encoder == "libx264":
                 raise
             _run(*command, "-c:v", "libx264", *EXPORT_ARGS, str(destination))
-        check_clip(destination)
+        check_clip(destination, expected_duration=duration if original else None)
     except subprocess.CalledProcessError as error:
         raise RuntimeError(error.stderr.strip() or str(error)) from error
     finally:
