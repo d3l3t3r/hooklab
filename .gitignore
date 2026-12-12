@@ -19,3 +19,13 @@ __pycache__/
 /tmp_*_pov_*.ass
 /tmp_*_beatcut_*.ass
 /.gaming-venv/
+
+
+# Archived pre-0.7 drafts kept only in existing local checkouts.
+/START_AICI.md
+/docs/descriere_juriu.md
+/docs/design_pagina_laptop.png
+/docs/design_pagina_telefon.png
+/web/index.html
+.DS_Store
+Thumbs.db
