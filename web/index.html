@@ -199,7 +199,7 @@ section { margin-top: 56px; }
   </nav>
   <aside class="card job-notice" id="jobNotice" role="status" hidden>
     <span id="jobNoticeText"></span>
-    <a class="btn gold" id="jobResultLink">Vezi jobul</a>
+    <a class="btn gold" id="newGenerationLink" href="/">Generare nouă</a>
     <a class="btn" id="jobHistoryLink">Vezi istoricul</a>
   </aside>
 
@@ -315,7 +315,6 @@ section { margin-top: 56px; }
   var $ = function (id) { return document.getElementById(id); };
   var params = new URLSearchParams(location.search);
   var MODE = params.get("demo") === "1" ? "demo" : params.get("fake") === "1" ? "fake" : "live";
-  var autoHomeJob = null;
   var reduced = window.matchMedia && matchMedia("(prefers-reduced-motion: reduce)").matches;
 
   var STEPS = [
@@ -450,7 +449,6 @@ section { margin-top: 56px; }
         });
       })
       .then(function (d) {
-        autoHomeJob = d.job_id;
         $("jobNotice").hidden = true;
         params.set("job", d.job_id);
         history.replaceState(null, "", "?" + params.toString());
@@ -476,33 +474,15 @@ section { margin-top: 56px; }
     delete state.activeSection;
   }
 
-  function finishToHome(job) {
-    autoHomeJob = null;
-    stopPlay();
-    $("hooks").querySelectorAll("video").forEach(function (video) { video.pause(); });
-    resetResults();
-    state.job = null;
-    $("secProgress").hidden = true;
-    $("form").reset();
-    $("mp3Name").textContent = "Alege un MP3 sau MP4";
-    $("mp3Meta").textContent = "Trage fișierul aici sau apasă · maximum 50 MB, minimum 30 s";
-    showMp3(null);
-    lyrics.dispatchEvent(new Event("change"));
-    busy(false);
-    setLiquid(null, false);
-    params.delete("job");
-    history.replaceState(null, "", location.pathname + (params.size ? "?" + params.toString() : ""));
-    $("jobNoticeText").textContent = job.status.text || "Jobul a fost salvat în istoric.";
-    $("jobResultLink").href = "/?job=" + encodeURIComponent(job.job_id);
-    $("jobHistoryLink").href = "/?view=history&job=" + encodeURIComponent(job.job_id);
-    $("jobNotice").hidden = false;
-    window.scrollTo(0, 0);
-  }
-
   function render(job) {
     state.job = job;
     var st = job.status || {}, step = st.step || "queued", p = Number(st.percent) || 0;
     var running = step !== "done" && step !== "error";
+    if (MODE === "live" && !running && job.job_id) {
+      $("jobNoticeText").textContent = "Jobul a fost salvat în istoric.";
+      $("jobHistoryLink").href = "/?view=history&job=" + encodeURIComponent(job.job_id);
+      $("jobNotice").hidden = false;
+    }
     busy((running || job.revision?.status === "pending") && MODE !== "demo");
     setLiquid(p, running);
 
@@ -1091,10 +1071,6 @@ section { margin-top: 56px; }
       })
       .then(function (job) {
         $("connectionStatus").hidden = true;
-        if (autoHomeJob === id && ["done", "error"].includes(job.status?.step)) {
-          finishToHome(job);
-          return;
-        }
         render(job);
         var step = job.status && job.status.step;
         if ((step !== "done" && step !== "error") || job.revision?.status === "pending") pollTimer = setTimeout(function () { poll(id); }, 1000);
