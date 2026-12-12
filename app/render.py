@@ -22,6 +22,7 @@ KARAOKE_STYLE = (
     "Style: Karaoke,Montserrat,84,&H004DE1FF,&H00FFFFFF,&H00000000,"
     "&H00000000,-1,0,0,0,100,100,0,0,1,6,0,5,0,0,0,1"
 )
+ANTON_STYLE = KARAOKE_STYLE.replace("Montserrat,84", "Anton,96").replace(",-1,0,0,0,", ",0,0,0,0,")
 
 
 def _run(*args):
@@ -78,7 +79,7 @@ def _ass_time(centiseconds):
     return f"{hours}:{minutes:02d}:{seconds:02d}.{fraction:02d}"
 
 
-def _karaoke(words, start, duration):
+def _karaoke(words, start, duration, font="montserrat"):
     end = start + duration
     groups = []
     for word in sorted(words, key=lambda item: item["start"]):
@@ -117,7 +118,8 @@ def _karaoke(words, start, duration):
             f"Dialogue: 0,{_ass_time(left)},{_ass_time(right)},Karaoke,,0,0,0,,"
             r"{\pos(489,1180)}" + " ".join(words_ass)
         )
-    return ass_header(KARAOKE_STYLE) + "\n".join(lines) + "\n"
+    style = ANTON_STYLE if font == "anton" else KARAOKE_STYLE
+    return ass_header(style) + "\n".join(lines) + "\n"
 
 
 def render_clip(job, hook_index, template, out_path, backgrounds, text=None):
@@ -144,7 +146,8 @@ def render_clip(job, hook_index, template, out_path, backgrounds, text=None):
                             delete=False) as subtitle:
         subtitle_path = Path(subtitle.name)
     try:
-        subtitle_path.write_text(_karaoke(hook.get("words", []), start, duration), encoding="utf-8")
+        subtitle_path.write_text(_karaoke(hook.get("words", []), start, duration, job.get("font")),
+                                 encoding="utf-8")
         fonts = ":fontsdir=assets/fonts" if (ROOT / "assets/fonts").is_dir() else ""
         video_filter = ("scale=1080:1920:force_original_aspect_ratio=increase,"
                         "crop=1080:1920,setsar=1,fps=30,eq=brightness=-0.08,"

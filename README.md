@@ -268,6 +268,14 @@ Un singur accent: auriul apare **doar** pe butonul principal, pe Hook Score, pe 
 
 ---
 
+### 8.4 Verificarea manuală a versurilor și editarea unui moment
+
+- Încarcă un MP3 și selectează limba, vibe-ul și fontul. Cardul momentului afișează versurile temporizate. Dacă transcrierea are încredere scăzută, cardul afișează „Verificare manuală necesară” și intervalele exacte. O transcriere eșuată și lipsa cuvintelor suficiente pentru karaoke au mesaje distincte.
+- După procesare, deschide „Corectează intervalul și versurile”. Introdu începutul și sfârșitul în secunde. Pentru karaoke, scrie câte un cuvânt pe rând, cu timpi absoluți în piesă, de exemplu `12.30 12.60 iubire`. Poți asculta intervalul înainte de salvare sau încărca din nou propunerea automată.
+- Salvarea verifică intervalul de 8–20 s și timpii cuvintelor. Regenerează clipurile momentului cu șabloanele, fundalurile și setările jobului. Dacă regenerarea eșuează, versiunea anterioară rămâne disponibilă. Un clip eșuat poate fi reîncercat individual. Dacă pagina pierde legătura cu serverul, afișează un mesaj și încearcă automat să reia actualizarea.
+- API: `PATCH /jobs/{job_id}/hooks/{hook_index}` primește `{start, end, words: [{word, start, end}]}`. `POST /jobs/{job_id}/clips/{clip_id}/retry` reîncearcă un clip. Pentru o regenerare, `GET /jobs/{job_id}` include `revision.status` (`pending`, `ok` sau `error`) și `revision.message`. Avertizările pe moment sunt în `lyrics_status` și `lyrics_review`.
+- `assets/chorus.txt` conține repere manuale pentru testul detecției refrenelor. La upload poți furniza separat un fișier de versuri pentru a îmbunătăți transcrierea automată.
+
 ## 9. Modurile de lucru
 
 | Variabilă | Ce face |
