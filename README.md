@@ -290,6 +290,7 @@ Un singur accent: auriul apare **doar** pe butonul principal, pe Hook Score, pe 
 
 ### 8.6 Istoric, chat și remedieri
 
+- În **Istoric**, selectarea unui job actualizează detaliile în aceeași pagină. Adresa poate fi copiată, iar butoanele Înapoi și Înainte refac selecția. Pe mobil, detaliile intră în cadru după selectare. Textul nestrimis din chat se păstrează pentru fiecare job cât timp Istoricul rămâne deschis.
 - La finalul unei generări, rezultatul rămâne pe ecran și se salvează în **Istoric**. Adresa cu `?job=<id>` redeschide același rezultat după refresh. Apasă **Generare nouă** ca să revii la formularul gol sau **Vezi istoricul** ca să deschizi jurnalul jobului.
 - **Istoric** arată joburile și încărcările respinse. În fiecare job vezi setările cerute, etapa, durata, exporturile, erorile pe clip și acțiunile de corectare, descărcare și selecție. Joburile vechi se pot deschide pe baza datelor deja salvate. Jurnalul nou se păstrează local în `.hooklab-state/history.sqlite3`, în afara fișierelor servite public.
 - În **Chat Claude**, scrie ce vrei să verifici sau să schimbi. Hooklab trimite instrucțiunea, setările tehnice și erorile relevante, fără fișierul audio, cheile API sau logurile brute. Chatul folosește `ANTHROPIC_API_KEY` de pe server și își păstrează răspunsurile în istoricul jobului.

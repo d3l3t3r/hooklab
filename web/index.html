@@ -157,10 +157,19 @@ section { margin-top: 56px; }
   .app-tabs [aria-current="page"] { color:#0b0b0c; background:#c9b78a; border-color:#c9b78a }
   .job-notice { padding:14px; margin:0 0 16px; display:flex; gap:12px; align-items:center; flex-wrap:wrap }
   .history-list, .history-events, .history-suggestions, .history-messages { display:grid; gap:8px; padding:0; list-style:none }
-  .history-list a { display:flex; justify-content:space-between; align-items:center; gap:10px; white-space:normal; text-align:left }
-  .history-list a[aria-current="true"] { border-color:#e8c980 }
-  .history-list a .label { text-align:right }
+  .history-layout { display:grid; grid-template-columns:minmax(230px, 1fr) minmax(0, 3fr); gap:16px; align-items:start }
+  .history-sidebar { padding:12px; min-width:0 }
+  .history-list { max-height:65vh; overflow:auto; overscroll-behavior:contain; margin:0 0 8px; padding:4px }
+  .history-list a { display:grid; gap:5px; align-content:center; min-height:58px; white-space:normal; text-align:left; overflow-wrap:anywhere }
+  .history-list a[aria-current="true"] { border-color:#e8c980; background:rgba(232,201,128,.12) }
+  .history-list a:focus-visible { outline:2px solid #e8c980; outline-offset:2px }
   .history-grid { display:grid; grid-template-columns:minmax(0, 3fr) minmax(0, 2fr); gap:16px; align-items:start }
+  .history-detail { scroll-margin-top:16px }
+  .history-detail[aria-busy="true"] { min-height:110px }
+  @media(max-width:860px) {
+    .history-layout, .history-grid { grid-template-columns:minmax(0,1fr) }
+    .history-list { max-height:38vh }
+  }
   .history-detail, .history-tools { padding:16px; min-width:0 }
   .history-detail h2, .history-tools h3 { margin:.25rem 0 .75rem; overflow-wrap:anywhere }
   .history-events li, .history-suggestions li, .history-messages li { padding:8px; border-bottom:1px solid var(--line); overflow-wrap:anywhere }
@@ -168,7 +177,6 @@ section { margin-top: 56px; }
   .history-messages { max-height:18rem; overflow:auto }
   .history-messages li, .history-suggestions p { white-space:pre-wrap }
   .history-message { color:var(--muted); line-height:1.55 }
-  @media(max-width:720px) { .history-grid { grid-template-columns:minmax(0,1fr) } }
 </style>
 </head>
 <body>
@@ -286,22 +294,28 @@ section { margin-top: 56px; }
   </section>
   <section id="secHistory" hidden>
     <div class="sec-head"><h1 class="display">Istoric</h1></div>
-    <p id="historyStatus" class="label" role="status"></p>
-    <ul class="history-list" id="historyList"></ul>
-    <button class="btn" type="button" id="historyMore" hidden>Arată mai multe</button>
-    <div class="history-grid" id="historyGrid" hidden>
-      <article class="card history-detail" id="historyDetail"></article>
-      <aside class="card history-tools" id="historyTools" hidden>
-        <h3>Chat Claude</h3>
-        <ul class="history-messages" id="historyMessages" aria-label="Conversație"></ul>
-        <form id="historyChat"><label>Întreabă despre acest job sau scrie ce vrei să schimbi
-          <textarea id="historyPrompt" maxlength="2000" rows="3" required></textarea></label>
-          <button class="btn gold" type="submit">Trimite</button>
-        </form>
-        <p id="historyActionStatus" class="label" role="status"></p>
-        <h3>Sugestii de remediere</h3>
-        <ul class="history-suggestions" id="historySuggestions"></ul>
-      </aside>
+    <div class="history-layout">
+      <nav class="card history-sidebar" aria-label="Joburi din istoric">
+        <p id="historyStatus" class="label" role="status"></p>
+        <ul class="history-list" id="historyList"></ul>
+        <button class="btn" type="button" id="historyMore" hidden>Arată mai multe</button>
+      </nav>
+      <div class="history-grid" id="historyGrid">
+        <article class="card history-detail" id="historyDetail" tabindex="-1">
+          <p class="label">Alege un job pentru a vedea detaliile.</p>
+        </article>
+        <aside class="card history-tools" id="historyTools" hidden>
+          <h3>Chat Claude</h3>
+          <ul class="history-messages" id="historyMessages" aria-label="Conversație"></ul>
+          <form id="historyChat"><label>Întreabă despre acest job sau scrie ce vrei să schimbi
+            <textarea id="historyPrompt" maxlength="2000" rows="3" required></textarea></label>
+            <button class="btn gold" type="submit">Trimite</button>
+          </form>
+          <p id="historyActionStatus" class="label" role="status"></p>
+          <h3>Sugestii de remediere</h3>
+          <ul class="history-suggestions" id="historySuggestions"></ul>
+        </aside>
+      </div>
     </div>
   </section>
 
@@ -1090,6 +1104,9 @@ section { margin-top: 56px; }
   }
 
   var historyOffset = 0, historyTimer = null;
+  var selectedHistoryId = null, historyLoad = null, historySnapshot = null;
+  var historyDrafts = new Map(), historyChatPending = new Set(), historyFeedback = new Map();
+  var historyRemediesPending = new Set();
   var statusNames = {queued:"În așteptare", hooks:"Detecție", lyrics:"Transcriere", captions:"Caption-uri",
     render:"Randare", done:"Finalizat", error:"Eroare", pending:"În așteptare", ok:"Gata",
     applying:"Se aplică", approved:"Aprobată", declined:"Respinsă", resolved:"Rezolvată"};
@@ -1111,8 +1128,8 @@ section { margin-top: 56px; }
     return child;
   }
 
-  async function historyRequest(path, method, data) {
-    var response = await fetch(path, { method: method || "GET", cache: "no-store",
+  async function historyRequest(path, method, data, signal) {
+    var response = await fetch(path, { method: method || "GET", cache: "no-store", signal: signal,
       headers: {"Content-Type":"application/json"}, body: data ? JSON.stringify(data) : undefined });
     var result = await response.json().catch(function () { return {}; });
     if (!response.ok) throw new Error(typeof result.detail === "string" ? result.detail : "Istoricul nu este disponibil momentan.");
@@ -1126,7 +1143,8 @@ section { margin-top: 56px; }
       result.items.forEach(function (item) {
         var link = node("a", "", "btn");
         link.href = historyLink(item.id);
-        if (params.get("job") === item.id) link.setAttribute("aria-current", "true");
+        link.dataset.job = item.id;
+        if (selectedHistoryId === item.id) link.setAttribute("aria-current", "true");
         var summary = item.kind === "rejected" ? "Încărcare respinsă" :
           (statusNames[item.status] || "Job") + " · " + item.ok + " clipuri" + (item.errors ? " · " + item.errors + " erori" : "");
         link.append(node("strong", item.file || "Încercare de încărcare"),
@@ -1140,13 +1158,13 @@ section { margin-top: 56px; }
       $("historyMore").hidden = !result.more;
     } catch (error) {
       $("historyStatus").textContent = error.message;
+      $("historyMore").hidden = false;
     } finally { $("historyMore").disabled = false; }
   }
 
   function showHistoryDetail(result) {
     var job = result.job, area = $("historyDetail");
     area.replaceChildren(node("h2", job.file || "Încercare de încărcare", "display"));
-    $("historyGrid").hidden = false;
     $("historyTools").hidden = job.kind !== "job";
     if (job.kind === "job") {
       var preview = node("a", "Vezi clipurile", "btn gold");
@@ -1189,31 +1207,51 @@ section { margin-top: 56px; }
     if (job.kind !== "job") return;
     var messages = $("historyMessages");
     var chatEvents = result.events.filter(function (event) { return event.kind.startsWith("chat_"); });
-    messages.replaceChildren();
-    chatEvents.forEach(function (event) {
-      var item = node("li");
-      item.append(node("strong", event.kind === "chat_question" ? "Tu" : "Claude"),
-                  node("div", event.message, "history-message"));
-      messages.append(item);
-    });
+    var chatSignature = JSON.stringify(chatEvents);
+    if (messages.dataset.events !== chatSignature) {
+      messages.dataset.events = chatSignature;
+      messages.replaceChildren();
+      chatEvents.forEach(function (event) {
+        var item = node("li");
+        item.append(node("strong", event.kind === "chat_question" ? "Tu" : "Claude"),
+                    node("div", event.message, "history-message"));
+        messages.append(item);
+      });
+      messages.scrollTop = messages.scrollHeight;
+    }
     var suggestions = $("historySuggestions");
+    var suggestionSignature = JSON.stringify(result.suggestions);
+    if (suggestions.dataset.items === suggestionSignature) return;
+    suggestions.dataset.items = suggestionSignature;
     suggestions.replaceChildren();
     if (!result.suggestions.length) suggestions.append(node("li", "Nu sunt remedieri propuse pentru acest job."));
     result.suggestions.forEach(function (suggestion) {
       var item = node("li");
       item.append(node("strong", suggestion.label), node("p", suggestion.clip + " · " + suggestion.reason, "history-message"));
       if (suggestion.status === "pending") {
+        var pendingKey = job.id + "/" + suggestion.id;
         [true, false].forEach(function (approve) {
           var button = node("button", approve ? "Aprobă" : "Respinge", approve ? "btn gold" : "btn");
           button.type = "button";
+          button.disabled = historyRemediesPending.has(pendingKey);
           button.addEventListener("click", async function () {
+            historyRemediesPending.add(pendingKey);
             item.querySelectorAll("button").forEach(function (b) { b.disabled = true; });
             try {
               await historyRequest("/history/" + encodeURIComponent(job.id) + "/suggestions/" +
                                    encodeURIComponent(suggestion.id), "PATCH", {approve:approve});
-              $("historyActionStatus").textContent = approve ? "Remediere aprobată. Urmărește progresul jobului." : "Sugestie respinsă.";
-            } catch (error) { $("historyActionStatus").textContent = error.message; }
-            await loadHistoryDetail(job.id);
+              historyFeedback.set(job.id, approve ? "Remediere aprobată. Urmărește progresul jobului." : "Sugestie respinsă.");
+            } catch (error) {
+              historyFeedback.set(job.id, error.message);
+            } finally {
+              historyRemediesPending.delete(pendingKey);
+              if (job.id === selectedHistoryId) {
+                syncHistoryChat();
+                delete $("historySuggestions").dataset.items;
+                historySnapshot = null;
+                await loadHistoryDetail(job.id);
+              }
+            }
           });
           item.append(button, " ");
         });
@@ -1222,16 +1260,81 @@ section { margin-top: 56px; }
     });
   }
 
-  async function loadHistoryDetail(id) {
+  function syncHistoryChat() {
+    var pending = historyChatPending.has(selectedHistoryId);
+    $("historyChat").querySelector("button").disabled = pending;
+    $("historyActionStatus").textContent = pending ? "Claude analizează jobul…" :
+      historyFeedback.get(selectedHistoryId) || "";
+  }
+
+  function selectHistory(id, reveal) {
+    if (id !== selectedHistoryId) {
+      clearTimeout(historyTimer);
+      if (historyLoad) historyLoad.abort();
+      selectedHistoryId = id;
+      historySnapshot = null;
+      $("historyList").querySelector('[aria-current="true"]')?.removeAttribute("aria-current");
+      $("historyList").querySelectorAll("a").forEach(function (link) {
+        if (link.dataset.job === id) link.setAttribute("aria-current", "true");
+      });
+      $("historyTools").hidden = true;
+      $("historyPrompt").value = historyDrafts.get(id) || "";
+      delete $("historyMessages").dataset.events;
+      delete $("historySuggestions").dataset.items;
+      syncHistoryChat();
+      $("historyDetail").replaceChildren(node("p", id ? "Se încarcă detaliile…" :
+        "Alege un job pentru a vedea detaliile.", "label"));
+      $("historyDetail").setAttribute("aria-busy", String(Boolean(id)));
+      if (id) loadHistoryDetail(id, reveal);
+    } else if (reveal) {
+      revealHistoryDetail();
+    }
+  }
+
+  function revealHistoryDetail() {
+    if (!matchMedia("(max-width:860px)").matches) return;
+    $("historyDetail").focus({preventScroll:true});
+    $("historyDetail").scrollIntoView({block:"start"});
+  }
+
+  async function loadHistoryDetail(id, reveal) {
+    if (id !== selectedHistoryId) return;
     clearTimeout(historyTimer);
+    if (historyLoad) historyLoad.abort();
+    var controller = new AbortController();
+    historyLoad = controller;
+    var area = $("historyDetail");
     try {
-      var result = await historyRequest("/history/" + encodeURIComponent(id));
-      showHistoryDetail(result);
+      var result = await historyRequest("/history/" + encodeURIComponent(id), null, null, controller.signal);
+      if (controller.signal.aborted) return;
+      var signature = JSON.stringify(result);
+      if (signature !== historySnapshot) {
+        showHistoryDetail(result);
+        historySnapshot = signature;
+      }
       if (result.job.kind === "job" &&
           (!["done", "error"].includes(result.job.status) || result.job.revision?.status === "pending")) {
         historyTimer = setTimeout(function () { loadHistoryDetail(id); }, 2000);
       }
-    } catch (error) { $("historyActionStatus").textContent = error.message; $("historyStatus").textContent = error.message; }
+    } catch (error) {
+      if (controller.signal.aborted) return;
+      historySnapshot = null;
+      $("historyTools").hidden = true;
+      var retry = node("button", "Reîncearcă", "btn");
+      retry.type = "button";
+      retry.addEventListener("click", function () {
+        retry.disabled = true;
+        area.setAttribute("aria-busy", "true");
+        loadHistoryDetail(id);
+      });
+      area.replaceChildren(node("p", error.message, "status-err"), retry);
+    } finally {
+      if (historyLoad === controller) {
+        historyLoad = null;
+        area.setAttribute("aria-busy", "false");
+        if (reveal) revealHistoryDetail();
+      }
+    }
   }
 
   function startHistory() {
@@ -1241,21 +1344,44 @@ section { margin-top: 56px; }
     $("secForm").hidden = true;
     $("secHistory").hidden = false;
     $("historyMore").addEventListener("click", loadHistory);
+    $("historyList").addEventListener("click", function (event) {
+      var link = event.target.closest("a[data-job]");
+      if (!link || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+      event.preventDefault();
+      if (link.dataset.job !== selectedHistoryId) history.pushState(null, "", link.href);
+      selectHistory(link.dataset.job, true);
+    });
+    window.addEventListener("popstate", function () {
+      selectHistory(new URLSearchParams(location.search).get("job"), false);
+    });
+    selectHistory(params.get("job"), false);
     loadHistory();
-    var id = params.get("job");
-    if (id) loadHistoryDetail(id);
+    $("historyPrompt").addEventListener("input", function (event) {
+      historyDrafts.set(selectedHistoryId, event.target.value);
+    });
     $("historyChat").addEventListener("submit", async function (event) {
       event.preventDefault();
-      var input = $("historyPrompt"), message = input.value.trim(), button = event.currentTarget.querySelector("button");
-      if (!id || !message) return;
-      button.disabled = true;
-      $("historyActionStatus").textContent = "Claude analizează jobul…";
+      var id = selectedHistoryId, input = $("historyPrompt"), draft = input.value;
+      var message = draft.trim();
+      if (!id || !message || historyChatPending.has(id)) return;
+      historyChatPending.add(id);
+      historyFeedback.delete(id);
+      syncHistoryChat();
       try {
         await historyRequest("/history/" + encodeURIComponent(id) + "/chat", "POST", {message:message});
-        input.value = "";
-        $("historyActionStatus").textContent = "";
-      } catch (error) { $("historyActionStatus").textContent = error.message; }
-      finally { button.disabled = false; await loadHistoryDetail(id); }
+        if (historyDrafts.get(id) === draft) {
+          historyDrafts.delete(id);
+          if (id === selectedHistoryId) input.value = "";
+        }
+      } catch (error) {
+        historyFeedback.set(id, error.message);
+      } finally {
+        historyChatPending.delete(id);
+        if (id === selectedHistoryId) {
+          syncHistoryChat();
+          await loadHistoryDetail(id);
+        }
+      }
     });
   }
 
