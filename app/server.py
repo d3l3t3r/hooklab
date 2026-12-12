@@ -18,19 +18,21 @@ import traceback
 import unicodedata
 import zipfile
 from contextlib import asynccontextmanager
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
 from uuid import uuid4
 
 from dotenv import load_dotenv
-from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
+from fastapi.exception_handlers import http_exception_handler, request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, FiniteFloat
 from starlette.background import BackgroundTask
 
-from app import pipeline
+from app import history, history_assist, pipeline
 from app.subtitles import clip_review, unresolved_review
 
 ROOT = pipeline.ROOT
@@ -48,6 +50,7 @@ mimetypes.add_type("audio/mpeg", ".mp3")
 
 # un singur job odată
 _RUN_LOCK = threading.Lock()
+_CHAT_LOCK = threading.Lock()
 
 # outputs/ și backup/ se creează ÎNAINTE de montare (StaticFiles cere folderul)
 (ROOT / "outputs").mkdir(exist_ok=True)
@@ -71,11 +74,33 @@ async def lifespan(app):
 app = FastAPI(title="HookLab", lifespan=lifespan)
 
 
+def _record_request_error(request, message, status):
+    match = re.match(r"^/(?:jobs|history)/([^/]+)/(hooks|sections|clips|zip|suggestions)(?:/|$)",
+                     request.url.path)
+    if match and JOB_ID_RE.fullmatch(match[1]):
+        history.record(match[1], "request_error", message, action=match[2], http_status=status)
+    elif request.method == "POST" and request.url.path == "/jobs" and status == 422:
+        history.record("attempt-" + uuid4().hex, "upload_error", message)
+
+
+@app.exception_handler(HTTPException)
+async def history_http_error(request: Request, error: HTTPException):
+    _record_request_error(request, error.detail, error.status_code)
+    return await http_exception_handler(request, error)
+
+
+@app.exception_handler(RequestValidationError)
+async def history_invalid_request(request: Request, error: RequestValidationError):
+    _record_request_error(request, "Datele solicitării sunt invalide.", 422)
+    return await request_validation_exception_handler(request, error)
+
+
 def _worker(job_id):
     try:
         job = pipeline.read_job(job_id)
         if job.get("source_video"):
             pipeline._Job(job_id).update(text="Se extrage sunetul din video…")
+            history.record(job_id, "step", "Se extrage sunetul din video.", step="media")
             try:
                 _extract_video_audio(job)
             except (OSError, ValueError, subprocess.SubprocessError):
@@ -152,7 +177,13 @@ def create_job(
     font: str = Form("montserrat"),
     source_mode: str = Form("library"),
 ):
+    filename = history.safe_text(Path((mp3.filename or "").replace("\\", "/")).name, 180) if mp3 else ""
+    requested = {"file": filename, "language": history.safe_text(language, 16),
+                 "vibe": history.safe_text(vibe, 24), "font": history.safe_text(font, 24),
+                 "source": history.safe_text(source_mode, 24)}
+    attempt = "attempt-" + uuid4().hex
     if not _RUN_LOCK.acquire(blocking=False):
+        history.record(attempt, "upload_error", "Se lucrează deja la o piesă.", **requested)
         raise HTTPException(409, "Se lucrează deja la o piesă. Așteaptă să se termine.")
     started = False
     out_dir = None
@@ -203,14 +234,19 @@ def create_job(
             language=language, vibe=vibe, font=font,
         )
         data["source_mode"] = source_mode
+        data["input_filename"] = filename
+        data["created_at"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
         if video:
             data["source_video"] = f"outputs/{job_id}/source.mp4"
         pipeline.write_job(job_id, data)
+        history.record(job_id, "upload", "Fișierul a fost primit.", **requested)
 
         threading.Thread(target=_worker, args=(job_id,), daemon=True).start()
         started = True
         return {"job_id": job_id}
-    except BaseException:
+    except Exception as error:
+        message = error.detail if isinstance(error, HTTPException) else "Încărcarea nu a putut fi salvată."
+        history.record(attempt, "upload_error", message, **requested)
         if out_dir is not None and not started:
             shutil.rmtree(out_dir, ignore_errors=True)
         raise
@@ -255,6 +291,19 @@ class ClipSelection(BaseModel):
     keep: bool
 
 
+class ChatQuestion(BaseModel):
+    message: str = Field(min_length=1, max_length=2000)
+
+
+class SuggestionDecision(BaseModel):
+    approve: bool
+
+
+class ClientInputError(BaseModel):
+    code: str
+    filename: str = Field(default="", max_length=180)
+
+
 def _regenerate(job_id, original, edited, targets, render_clip):
     generated = []
     try:
@@ -276,6 +325,7 @@ def _regenerate(job_id, original, edited, targets, render_clip):
         edited["clips"].extend(replacements.values())
         edited["revision"] = {"status": "ok", "message": "Modificările au fost salvate."}
         pipeline.write_job(job_id, edited)
+        history.record(job_id, "revision_ok", "Regenerarea a reușit.", clips=len(targets))
     except Exception as error:
         for path in generated:
             try:
@@ -289,6 +339,7 @@ def _regenerate(job_id, original, edited, targets, render_clip):
                         "Regenerarea a eșuat. Rezultatul anterior este disponibil. Vezi error.log."),
         }
         pipeline.write_job(job_id, original)
+        history.record(job_id, "revision_error", original["revision"]["message"])
     finally:
         _RUN_LOCK.release()
 
@@ -358,7 +409,8 @@ def _edit_section(job, section_id, edit, templates):
     return targets
 
 
-def _queue_revision(job_id, hook_index=None, edit=None, clip_id=None, section_id=None, section_edit=None):
+def _queue_revision(job_id, hook_index=None, edit=None, clip_id=None, section_id=None, section_edit=None,
+                    use_library=False):
     if not JOB_ID_RE.fullmatch(job_id):
         raise HTTPException(404, "Jobul nu există.")
     if not _RUN_LOCK.acquire(blocking=False):
@@ -380,6 +432,13 @@ def _queue_revision(job_id, hook_index=None, edit=None, clip_id=None, section_id
             targets = [clip for clip in edited["clips"] if clip["id"] == clip_id]
             if not targets:
                 raise HTTPException(404, "Clipul nu există.")
+            if use_library:
+                clip = targets[0]
+                if clip.get("source") != "stock":
+                    raise HTTPException(409, "Clipul nu mai folosește o sursă stock.")
+                clip.update(source="library", backgrounds=[])
+                clip.pop("stock_material", None)
+                clip.pop("source_error", None)
         else:
             if not 0 <= hook_index < len(edited["hooks"]):
                 raise HTTPException(404, "Momentul selectat nu există.")
@@ -412,6 +471,7 @@ def _queue_revision(job_id, hook_index=None, edit=None, clip_id=None, section_id
                 raise HTTPException(404, "Clipul nu există.")
             edited["revision"] = {"status": "ok", "message": "Modificările au fost salvate."}
             pipeline.write_job(job_id, edited)
+            history.record(job_id, "edit", "Modificările au fost salvate.", section=section_id, hook=hook_index)
             return edited["revision"]
         for clip in targets:
             if clip.get("source") == "stock":
@@ -422,6 +482,8 @@ def _queue_revision(job_id, hook_index=None, edit=None, clip_id=None, section_id
                 raise HTTPException(409, "Lipsește un fundal MP4 în assets/backgrounds.")
         original["revision"] = {"status": "pending", "message": "Se regenerează clipurile selectate…"}
         pipeline.write_job(job_id, original)
+        history.record(job_id, "revision", "Se regenerează clipurile selectate.", clip=clip_id,
+                       section=section_id, hook=hook_index, clips=len(targets))
         threading.Thread(target=_regenerate,
                          args=(job_id, original, edited, targets, render.render_clip), daemon=True).start()
         started = True
@@ -462,9 +524,171 @@ def select_clip(job_id: str, clip_id: str, selection: ClipSelection):
             raise HTTPException(404, "Clipul nu este disponibil pentru selecție.")
         clip["keep"] = selection.keep
         pipeline.write_job(job_id, data)
+        history.record(job_id, "selection", "Selecția ZIP a fost actualizată.", clip=clip_id, keep=selection.keep)
         return {"keep": selection.keep}
     finally:
         _RUN_LOCK.release()
+
+
+def _history_job(job_id):
+    if not JOB_ID_RE.fullmatch(job_id):
+        raise HTTPException(404, "Jobul nu există.")
+    try:
+        return pipeline.read_job(job_id)
+    except FileNotFoundError:
+        raise HTTPException(404, "Jobul nu există.")
+    except (OSError, ValueError):
+        raise HTTPException(503, "Jobul se actualizează. Încearcă din nou.")
+
+
+def _job_summary(job):
+    ident = job["job_id"]
+    try:
+        created = datetime.strptime(ident[:15], "%Y%m%d_%H%M%S").astimezone(timezone.utc).isoformat()
+    except ValueError:
+        created = ""
+    clips = job.get("clips", [])
+    state = job.get("status", {})
+    revision = job.get("revision") or {}
+    if revision.get("status") == "pending" and not _RUN_LOCK.locked():
+        revision = {"status": "error", "message": "Regenerarea a fost întreruptă. Încearcă din nou."}
+    elapsed = None
+    if job.get("finished_at") and job.get("created_at"):
+        elapsed = max(0, int((datetime.fromisoformat(job["finished_at"]) -
+                              datetime.fromisoformat(job["created_at"])).total_seconds()))
+    return {
+        "id": ident, "at": job.get("created_at") or created, "kind": "job",
+        "file": history.safe_text(job.get("input_filename") or job.get("title") or ident, 180),
+        "artist": history.safe_text(job.get("artist"), 180), "title": history.safe_text(job.get("title"), 180),
+        "status": state.get("step"), "text": history.safe_text(state.get("text")),
+        "language": job.get("language"), "vibe": job.get("vibe"), "requested_vibe": job.get("requested_vibe"),
+        "font": job.get("font"), "source": job.get("source_mode", "library"),
+        "captions_source": job.get("captions_source"), "duration": job.get("duration"), "elapsed": elapsed,
+        "revision": {"status": revision.get("status"), "message": history.safe_text(revision.get("message"))},
+        "ok": sum(clip["status"] == "ok" and bool(clip.get("file")) for clip in clips),
+        "errors": sum(clip["status"] == "error" for clip in clips),
+        "simulated": state.get("simulated", []),
+    }
+
+
+def _safe_clip_summary(clip):
+    return {key: history.safe_text(clip.get(key)) for key in ("id", "status", "template", "source", "error")}
+
+
+@app.get("/history")
+def list_history(offset: int = 0):
+    if not 0 <= offset <= 5000:
+        raise HTTPException(400, "Pagina de istoric nu este validă.")
+    count = offset + 26
+    rows = []
+    folders = sorted(pipeline.OUTPUTS.glob("*/job.json"), reverse=True)
+    for path in folders[:count]:
+        if path.parent.is_symlink() or path.is_symlink():
+            continue
+        try:
+            rows.append(_job_summary(pipeline.read_job(path.parent.name)))
+        except (OSError, ValueError, KeyError):
+            continue
+    for event in history.rejected_uploads(count):
+        rows.append({"id": event["job"], "at": event["at"], "kind": "rejected",
+                     "text": event["message"], **event["details"]})
+    rows.sort(key=lambda row: (row["at"], row["id"]), reverse=True)
+    return {"items": rows[offset:offset + 25], "more": len(rows) > offset + 25}
+
+
+_INPUT_ERRORS = {
+    "no_file": "Alege un fișier MP3 sau MP4.",
+    "empty_file": "Fișierul încărcat e gol.",
+    "wrong_type": "Fișierul trebuie să fie MP3 sau MP4.",
+    "too_large": "Fișierul e prea mare (maximum 50 MB).",
+}
+
+
+@app.post("/history/input-error")
+def record_input_error(error: ClientInputError):
+    if error.code not in _INPUT_ERRORS:
+        raise HTTPException(400, "Validarea nu este cunoscută.")
+    history.record("attempt-" + uuid4().hex, "upload_error", _INPUT_ERRORS[error.code],
+                   file=history.safe_text(Path(error.filename.replace("\\", "/")).name, 180))
+    return {"recorded": True}
+
+
+@app.get("/history/{job_id}")
+def job_history(job_id: str):
+    if re.fullmatch(r"attempt-[0-9a-f]{32}", job_id):
+        events = history.events(job_id)
+        if not events:
+            raise HTTPException(404, "Încercarea nu există.")
+        return {"job": {"id": job_id, "kind": "rejected", **events[0]["details"]},
+                "events": events, "clips": [], "suggestions": []}
+    job = _history_job(job_id)
+    clips = [_safe_clip_summary(c) for c in job.get("clips", [])]
+    has_library = bool(pipeline._library_files(ROOT / "assets/backgrounds", recursive=True))
+    for clip in clips:
+        if clip["status"] == "error":
+            action = "use_library" if clip["source"] == "stock" and has_library else "retry_clip"
+            history.propose(job_id, action, clip["id"], clip["error"], automatic=True)
+    return {"job": _job_summary(job), "events": history.events(job_id), "clips": clips,
+            "suggestions": history.suggestions(job_id)}
+
+
+@app.post("/history/{job_id}/chat")
+def chat_about_job(job_id: str, question: ChatQuestion):
+    job = _history_job(job_id)
+    message = history.safe_text(question.message.strip(), 2000)
+    if not message:
+        raise HTTPException(400, "Scrie un mesaj.")
+    if not _CHAT_LOCK.acquire(blocking=False):
+        raise HTTPException(409, "Claude procesează deja un mesaj. Încearcă din nou.")
+    try:
+        conversation = [e for e in history.events(job_id, 50)
+                        if e["kind"] in ("chat_question", "chat_answer")][-8:]
+        history.record(job_id, "chat_question", message)
+        clips = [_safe_clip_summary(c) for c in job.get("clips", [])]
+        try:
+            answer, proposal = history_assist.ask(_job_summary(job), clips, conversation, message)
+        except ValueError as error:
+            explanation = history.safe_text(error)
+            history.record(job_id, "chat_error", explanation)
+            raise HTTPException(503, explanation)
+        except Exception:
+            explanation = "Claude nu a răspuns. Verifică cheia, conexiunea sau limitele contului."
+            history.record(job_id, "chat_error", explanation)
+            raise HTTPException(502, explanation)
+        history.record(job_id, "chat_answer", answer)
+        if isinstance(proposal, dict) and isinstance(proposal.get("type"), str):
+            action = proposal["type"]
+            clip = next((c for c in clips if c["id"] == proposal.get("clip")), None)
+            if action in history.ACTIONS and clip and (action != "use_library" or clip["source"] == "stock"):
+                history.propose(job_id, action, clip["id"], proposal.get("reason", "Sugestie din chat."))
+        return {"answer": answer}
+    finally:
+        _CHAT_LOCK.release()
+
+
+@app.patch("/history/{job_id}/suggestions/{suggestion_id}")
+def decide_suggestion(job_id: str, suggestion_id: str, decision: SuggestionDecision):
+    job = _history_job(job_id)
+    suggestion = history.claim(job_id, suggestion_id, "applying" if decision.approve else "declined")
+    if suggestion is None:
+        raise HTTPException(409, "Sugestia a fost deja tratată sau nu există.")
+    if not decision.approve:
+        history.record(job_id, "declined", "Sugestie respinsă.", clip=suggestion["clip"], action=suggestion["action"])
+        return {"status": "declined"}
+    automatic = suggestion_id == f'{suggestion["action"]}-{suggestion["clip"]}'
+    if automatic and not any(c["id"] == suggestion["clip"] and c["status"] == "error"
+                             for c in job.get("clips", [])):
+        history.set_status(job_id, suggestion_id, "resolved")
+        raise HTTPException(409, "Clipul nu mai are eroarea pentru care a fost sugerată remedierea.")
+    try:
+        revision = _queue_revision(job_id, clip_id=suggestion["clip"],
+                                   use_library=suggestion["action"] == "use_library")
+    except Exception:
+        history.set_status(job_id, suggestion_id, "pending")
+        raise
+    history.set_status(job_id, suggestion_id, "approved")
+    history.record(job_id, "approved", "Remediere aprobată.", clip=suggestion["clip"], action=suggestion["action"])
+    return {"status": "approved", "revision": revision}
 
 
 def _ascii(text, camel=False):
@@ -537,7 +761,9 @@ def job_zip(job_id: str):
         raise HTTPException(404, "Jobul nu există.")
     except (PermissionError, ValueError):
         raise HTTPException(503, "Jobul se actualizează, încearcă din nou.")
-    return _zip_response(data, pipeline.job_dir(job_id), "HookLab_%s.zip" % job_id)
+    response = _zip_response(data, pipeline.job_dir(job_id), "HookLab_%s.zip" % job_id)
+    history.record(job_id, "download", "Arhiva ZIP a fost solicitată.")
+    return response
 
 
 DEMO_DIR = ROOT / "backup" / "demo1"
@@ -584,7 +810,7 @@ def index():
     page = ROOT / "web" / "index.html"
     if not page.is_file():
         raise HTTPException(404, "Pagina web/index.html nu există încă.")
-    return FileResponse(page, media_type="text/html")
+    return FileResponse(page, media_type="text/html", headers={"Cache-Control": "no-cache"})
 
 
 # fișiere statice (StaticFiles/FileResponse răspund cu 206 la cereri Range)

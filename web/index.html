@@ -153,6 +153,22 @@ section { margin-top: 56px; }
   .song-section h3 { margin:.25rem 0; }
   .song-section textarea, .song-section input { background:var(--bg); color:var(--text); border:1px solid var(--line2); border-radius:8px; padding:8px; }
   .song-section textarea { display:block; width:100%; margin:.5rem 0; font-family:var(--mono); }
+  .app-tabs { display:flex; gap:8px; margin:0 0 24px; flex-wrap:wrap }
+  .app-tabs [aria-current="page"] { color:#0b0b0c; background:#c9b78a; border-color:#c9b78a }
+  .job-notice { padding:14px; margin:0 0 16px; display:flex; gap:12px; align-items:center; flex-wrap:wrap }
+  .history-list, .history-events, .history-suggestions, .history-messages { display:grid; gap:8px; padding:0; list-style:none }
+  .history-list a { display:flex; justify-content:space-between; align-items:center; gap:10px; white-space:normal; text-align:left }
+  .history-list a[aria-current="true"] { border-color:#e8c980 }
+  .history-list a .label { text-align:right }
+  .history-grid { display:grid; grid-template-columns:minmax(0, 3fr) minmax(0, 2fr); gap:16px; align-items:start }
+  .history-detail, .history-tools { padding:16px; min-width:0 }
+  .history-detail h2, .history-tools h3 { margin:.25rem 0 .75rem; overflow-wrap:anywhere }
+  .history-events li, .history-suggestions li, .history-messages li { padding:8px; border-bottom:1px solid var(--line); overflow-wrap:anywhere }
+  .history-tools textarea { width:100%; display:block; background:var(--bg); color:var(--text); border:1px solid var(--line2); border-radius:8px; padding:8px; margin:8px 0 }
+  .history-messages { max-height:18rem; overflow:auto }
+  .history-messages li, .history-suggestions p { white-space:pre-wrap }
+  .history-message { color:var(--muted); line-height:1.55 }
+  @media(max-width:720px) { .history-grid { grid-template-columns:minmax(0,1fr) } }
 </style>
 </head>
 <body>
@@ -177,6 +193,15 @@ section { margin-top: 56px; }
     </svg>
     <div class="label">HACKSTAGE 2026 · <b>CONTENT &amp; PRODUCTION</b></div>
   </header>
+  <nav class="app-tabs" aria-label="Navigare Hooklab">
+    <a class="btn" id="homeTab" href="/" aria-current="page">Generează</a>
+    <a class="btn" id="historyTab" href="/?view=history">Istoric</a>
+  </nav>
+  <aside class="card job-notice" id="jobNotice" role="status" hidden>
+    <span id="jobNoticeText"></span>
+    <a class="btn gold" id="jobResultLink">Vezi jobul</a>
+    <a class="btn" id="jobHistoryLink">Vezi istoricul</a>
+  </aside>
 
   <div class="hero">
     <div class="label">00 · HOOKLAB</div>
@@ -259,6 +284,26 @@ section { margin-top: 56px; }
     <div class="sec-head"><div class="label">04 · <b>VERSURILE COMPLETE</b></div></div>
     <div id="songSections" class="song-sections"></div>
   </section>
+  <section id="secHistory" hidden>
+    <div class="sec-head"><h1 class="display">Istoric</h1></div>
+    <p id="historyStatus" class="label" role="status"></p>
+    <ul class="history-list" id="historyList"></ul>
+    <button class="btn" type="button" id="historyMore" hidden>Arată mai multe</button>
+    <div class="history-grid" id="historyGrid" hidden>
+      <article class="card history-detail" id="historyDetail"></article>
+      <aside class="card history-tools" id="historyTools" hidden>
+        <h3>Chat Claude</h3>
+        <ul class="history-messages" id="historyMessages" aria-label="Conversație"></ul>
+        <form id="historyChat"><label>Întreabă despre acest job sau scrie ce vrei să schimbi
+          <textarea id="historyPrompt" maxlength="2000" rows="3" required></textarea></label>
+          <button class="btn gold" type="submit">Trimite</button>
+        </form>
+        <p id="historyActionStatus" class="label" role="status"></p>
+        <h3>Sugestii de remediere</h3>
+        <ul class="history-suggestions" id="historySuggestions"></ul>
+      </aside>
+    </div>
+  </section>
 
 </div>
 
@@ -270,6 +315,7 @@ section { margin-top: 56px; }
   var $ = function (id) { return document.getElementById(id); };
   var params = new URLSearchParams(location.search);
   var MODE = params.get("demo") === "1" ? "demo" : params.get("fake") === "1" ? "fake" : "live";
+  var autoHomeJob = null;
   var reduced = window.matchMedia && matchMedia("(prefers-reduced-motion: reduce)").matches;
 
   var STEPS = [
@@ -377,15 +423,22 @@ section { margin-top: 56px; }
     b.textContent = on ? "SE GENEREAZĂ…" : "GENEREAZĂ";
   }
   function formMsg(t) { $("formMsg").textContent = t || ""; }
+  function inputError(code, message, file) {
+    formMsg(message);
+    if (MODE === "live") {
+      fetch("/history/input-error", {method:"POST", headers:{"Content-Type":"application/json"},
+        body:JSON.stringify({code:code, filename:file ? file.name.slice(0,180) : ""})}).catch(function () {});
+    }
+  }
 
   $("form").addEventListener("submit", function (e) {
     e.preventDefault();
     formMsg("");
     var f = mp3.files[0];
-    if (!f) return formMsg("Alege un fișier MP3 sau MP4.");
-    if (!f.size) return formMsg("Fișierul încărcat e gol.");
-    if (!/\.(mp3|mp4)$/i.test(f.name)) return formMsg("Fișierul trebuie să fie MP3 sau MP4.");
-    if (f.size > 50 * 1048576) return formMsg("Fișierul e prea mare (maximum 50 MB).");
+    if (!f) return inputError("no_file", "Alege un fișier MP3 sau MP4.");
+    if (!f.size) return inputError("empty_file", "Fișierul încărcat e gol.", f);
+    if (!/\.(mp3|mp4)$/i.test(f.name)) return inputError("wrong_type", "Fișierul trebuie să fie MP3 sau MP4.", f);
+    if (f.size > 50 * 1048576) return inputError("too_large", "Fișierul e prea mare (maximum 50 MB).", f);
     if (MODE === "fake") return startFake();
 
     busy(true);
@@ -397,6 +450,8 @@ section { margin-top: 56px; }
         });
       })
       .then(function (d) {
+        autoHomeJob = d.job_id;
+        $("jobNotice").hidden = true;
         params.set("job", d.job_id);
         history.replaceState(null, "", "?" + params.toString());
         resetResults();
@@ -419,6 +474,29 @@ section { margin-top: 56px; }
     $("songSections").replaceChildren();
     delete $("songSections").dataset.signature;
     delete state.activeSection;
+  }
+
+  function finishToHome(job) {
+    autoHomeJob = null;
+    stopPlay();
+    $("hooks").querySelectorAll("video").forEach(function (video) { video.pause(); });
+    resetResults();
+    state.job = null;
+    $("secProgress").hidden = true;
+    $("form").reset();
+    $("mp3Name").textContent = "Alege un MP3 sau MP4";
+    $("mp3Meta").textContent = "Trage fișierul aici sau apasă · maximum 50 MB, minimum 30 s";
+    showMp3(null);
+    lyrics.dispatchEvent(new Event("change"));
+    busy(false);
+    setLiquid(null, false);
+    params.delete("job");
+    history.replaceState(null, "", location.pathname + (params.size ? "?" + params.toString() : ""));
+    $("jobNoticeText").textContent = job.status.text || "Jobul a fost salvat în istoric.";
+    $("jobResultLink").href = "/?job=" + encodeURIComponent(job.job_id);
+    $("jobHistoryLink").href = "/?view=history&job=" + encodeURIComponent(job.job_id);
+    $("jobNotice").hidden = false;
+    window.scrollTo(0, 0);
   }
 
   function render(job) {
@@ -1013,6 +1091,10 @@ section { margin-top: 56px; }
       })
       .then(function (job) {
         $("connectionStatus").hidden = true;
+        if (autoHomeJob === id && ["done", "error"].includes(job.status?.step)) {
+          finishToHome(job);
+          return;
+        }
         render(job);
         var step = job.status && job.status.step;
         if ((step !== "done" && step !== "error") || job.revision?.status === "pending") pollTimer = setTimeout(function () { poll(id); }, 1000);
@@ -1023,6 +1105,176 @@ section { margin-top: 56px; }
         $("connectionStatus").textContent = "Conexiunea cu serverul a fost întreruptă. Reîncercăm automat…";
         pollTimer = setTimeout(function () { poll(id); }, 2000);
       });
+  }
+
+  var historyOffset = 0, historyTimer = null;
+  var statusNames = {queued:"În așteptare", hooks:"Detecție", lyrics:"Transcriere", captions:"Caption-uri",
+    render:"Randare", done:"Finalizat", error:"Eroare", pending:"În așteptare", ok:"Gata",
+    applying:"Se aplică", approved:"Aprobată", declined:"Respinsă", resolved:"Rezolvată"};
+  var sourceNames = {library:"Bibliotecă", stock:"Pexels", original:"Video original",
+    mixed:"Bibliotecă + Pexels", both:"Original + bibliotecă", original_stock:"Original + Pexels", all:"Toate sursele"};
+
+  function historyLink(id) {
+    return "/?view=history&job=" + encodeURIComponent(id);
+  }
+
+  function localDate(value) {
+    return value ? new Date(value).toLocaleString("ro-RO") : "";
+  }
+
+  function node(tag, value, css) {
+    var child = document.createElement(tag);
+    if (value) child.textContent = value;
+    if (css) child.className = css;
+    return child;
+  }
+
+  async function historyRequest(path, method, data) {
+    var response = await fetch(path, { method: method || "GET", cache: "no-store",
+      headers: {"Content-Type":"application/json"}, body: data ? JSON.stringify(data) : undefined });
+    var result = await response.json().catch(function () { return {}; });
+    if (!response.ok) throw new Error(typeof result.detail === "string" ? result.detail : "Istoricul nu este disponibil momentan.");
+    return result;
+  }
+
+  async function loadHistory() {
+    $("historyMore").disabled = true;
+    try {
+      var result = await historyRequest("/history?offset=" + historyOffset);
+      result.items.forEach(function (item) {
+        var link = node("a", "", "btn");
+        link.href = historyLink(item.id);
+        if (params.get("job") === item.id) link.setAttribute("aria-current", "true");
+        var summary = item.kind === "rejected" ? "Încărcare respinsă" :
+          (statusNames[item.status] || "Job") + " · " + item.ok + " clipuri" + (item.errors ? " · " + item.errors + " erori" : "");
+        link.append(node("strong", item.file || "Încercare de încărcare"),
+                    node("span", localDate(item.at) + " · " + summary, "label"));
+        var row = node("li");
+        row.append(link);
+        $("historyList").append(row);
+      });
+      $("historyStatus").textContent = !historyOffset && !result.items.length ? "Nu există încă joburi sau încărcări respinse." : "";
+      historyOffset += result.items.length;
+      $("historyMore").hidden = !result.more;
+    } catch (error) {
+      $("historyStatus").textContent = error.message;
+    } finally { $("historyMore").disabled = false; }
+  }
+
+  function showHistoryDetail(result) {
+    var job = result.job, area = $("historyDetail");
+    area.replaceChildren(node("h2", job.file || "Încercare de încărcare", "display"));
+    $("historyGrid").hidden = false;
+    $("historyTools").hidden = job.kind !== "job";
+    if (job.kind === "job") {
+      var preview = node("a", "Vezi clipurile", "btn gold");
+      preview.href = "/?job=" + encodeURIComponent(job.id);
+      area.append(preview, node("p", job.text, "history-message"));
+      var settings = [
+        ["Artist", job.artist], ["Titlu", job.title], ["Limbă", job.language],
+        ["Vibe cerut", job.requested_vibe], ["Vibe folosit", job.vibe],
+        ["Font", job.font], ["Sursă", sourceNames[job.source] || job.source], ["Caption-uri", job.captions_source],
+        ["Durata piesei", Number.isFinite(job.duration) ? mmss(job.duration) : ""],
+        ["Timp de procesare", Number.isFinite(job.elapsed) ? mmss(job.elapsed) : ""],
+        ["Date de probă", (job.simulated || []).join(", ")]
+      ];
+      var summary = node("p", settings.filter(function (pair) { return pair[1]; })
+        .map(function (pair) { return pair.join(" · "); }).join(" | "), "label");
+      area.append(summary);
+      if (job.revision?.message) area.append(node("p", job.revision.message, "history-message"));
+      if (result.clips.length) {
+        area.append(node("h3", "Exporturi"));
+        var list = node("ul", "", "history-events");
+        result.clips.forEach(function (clip) {
+          list.append(node("li", [clip.id, clip.template, sourceNames[clip.source] || clip.source,
+            statusNames[clip.status] || clip.status, clip.error].filter(Boolean).join(" · ")));
+        });
+        area.append(list);
+      }
+    } else {
+      area.append(node("p", [job.language, job.vibe, job.font, job.source].filter(Boolean).join(" · "), "label"));
+    }
+    area.append(node("h3", "Etape și acțiuni"));
+    var timeline = node("ol", "", "history-events");
+    result.events.filter(function (event) { return !event.kind.startsWith("chat_"); }).forEach(function (event) {
+      var item = node("li");
+      item.append(node("div", localDate(event.at) + (event.details.clip ? " · " + event.details.clip : ""), "label"),
+                  node("div", event.message, "history-message"));
+      timeline.append(item);
+    });
+    if (!timeline.childElementCount) timeline.append(node("li", "Acest job a fost creat înainte de activarea jurnalului."));
+    area.append(timeline);
+    if (job.kind !== "job") return;
+    var messages = $("historyMessages");
+    var chatEvents = result.events.filter(function (event) { return event.kind.startsWith("chat_"); });
+    messages.replaceChildren();
+    chatEvents.forEach(function (event) {
+      var item = node("li");
+      item.append(node("strong", event.kind === "chat_question" ? "Tu" : "Claude"),
+                  node("div", event.message, "history-message"));
+      messages.append(item);
+    });
+    var suggestions = $("historySuggestions");
+    suggestions.replaceChildren();
+    if (!result.suggestions.length) suggestions.append(node("li", "Nu sunt remedieri propuse pentru acest job."));
+    result.suggestions.forEach(function (suggestion) {
+      var item = node("li");
+      item.append(node("strong", suggestion.label), node("p", suggestion.clip + " · " + suggestion.reason, "history-message"));
+      if (suggestion.status === "pending") {
+        [true, false].forEach(function (approve) {
+          var button = node("button", approve ? "Aprobă" : "Respinge", approve ? "btn gold" : "btn");
+          button.type = "button";
+          button.addEventListener("click", async function () {
+            item.querySelectorAll("button").forEach(function (b) { b.disabled = true; });
+            try {
+              await historyRequest("/history/" + encodeURIComponent(job.id) + "/suggestions/" +
+                                   encodeURIComponent(suggestion.id), "PATCH", {approve:approve});
+              $("historyActionStatus").textContent = approve ? "Remediere aprobată. Urmărește progresul jobului." : "Sugestie respinsă.";
+            } catch (error) { $("historyActionStatus").textContent = error.message; }
+            await loadHistoryDetail(job.id);
+          });
+          item.append(button, " ");
+        });
+      } else item.append(node("span", statusNames[suggestion.status] || suggestion.status, "label"));
+      suggestions.append(item);
+    });
+  }
+
+  async function loadHistoryDetail(id) {
+    clearTimeout(historyTimer);
+    try {
+      var result = await historyRequest("/history/" + encodeURIComponent(id));
+      showHistoryDetail(result);
+      if (result.job.kind === "job" &&
+          (!["done", "error"].includes(result.job.status) || result.job.revision?.status === "pending")) {
+        historyTimer = setTimeout(function () { loadHistoryDetail(id); }, 2000);
+      }
+    } catch (error) { $("historyActionStatus").textContent = error.message; $("historyStatus").textContent = error.message; }
+  }
+
+  function startHistory() {
+    $("homeTab").removeAttribute("aria-current");
+    $("historyTab").setAttribute("aria-current", "page");
+    document.querySelector(".hero").hidden = true;
+    $("secForm").hidden = true;
+    $("secHistory").hidden = false;
+    $("historyMore").addEventListener("click", loadHistory);
+    loadHistory();
+    var id = params.get("job");
+    if (id) loadHistoryDetail(id);
+    $("historyChat").addEventListener("submit", async function (event) {
+      event.preventDefault();
+      var input = $("historyPrompt"), message = input.value.trim(), button = event.currentTarget.querySelector("button");
+      if (!id || !message) return;
+      button.disabled = true;
+      $("historyActionStatus").textContent = "Claude analizează jobul…";
+      try {
+        await historyRequest("/history/" + encodeURIComponent(id) + "/chat", "POST", {message:message});
+        input.value = "";
+        $("historyActionStatus").textContent = "";
+      } catch (error) { $("historyActionStatus").textContent = error.message; }
+      finally { button.disabled = false; await loadHistoryDetail(id); }
+    });
   }
 
   // ---------- ?demo=1 ----------
@@ -1062,7 +1314,8 @@ section { margin-top: 56px; }
 
   // ---------- pornirea ----------
   setLiquid(null, false);
-  if (MODE === "demo") startDemo();
+  if (MODE === "live" && params.get("view") === "history") startHistory();
+  else if (MODE === "demo") startDemo();
   else if (MODE === "fake") startFake();
   else if (params.get("job")) { busy(true); poll(params.get("job")); }
 })();

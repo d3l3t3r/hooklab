@@ -288,6 +288,14 @@ Un singur accent: auriul apare **doar** pe butonul principal, pe Hook Score, pe 
 - Fiecare sursă selectată are carduri cu preview. Editează intervalul și versurile pentru a regenera variantele momentului. Bifează **Păstrează în ZIP** la clipurile dorite. Selecția se salvează prin `PATCH /jobs/{job_id}/clips/{clip_id}/selection` cu `{"keep": true}` sau `false`.
 - În etapa de randare sunt afișate numărul de clipuri procesate și totalul. Estimarea timpului rămas apare după primul export reușit și se actualizează pe măsură ce se termină clipurile. Când biblioteca nu are un MP4 disponibil, cardul variantei respective afișează eroarea. Varianta originală poate fi exportată în continuare.
 
+### 8.6 Istoric, chat și remedieri
+
+- **Generează** deschide formularul. La finalul unei generări inițiate din această pagină, formularul se golește și apare mesajul rezultatului cu **Vezi jobul** și **Vezi istoricul**. Un job redeschis din istoric rămâne pe pagina de rezultate.
+- **Istoric** arată joburile și încărcările respinse. În fiecare job vezi setările cerute, etapa, durata, exporturile, erorile pe clip și acțiunile de corectare, descărcare și selecție. Joburile vechi se pot deschide pe baza datelor deja salvate. Jurnalul nou se păstrează local în `.hooklab-state/history.sqlite3`, în afara fișierelor servite public.
+- În **Chat Claude**, scrie ce vrei să verifici sau să schimbi. Hooklab trimite instrucțiunea, setările tehnice și erorile relevante, fără fișierul audio, cheile API sau logurile brute. Chatul folosește `ANTHROPIC_API_KEY` de pe server și își păstrează răspunsurile în istoricul jobului.
+- Joburile cu exporturi eșuate pot primi sugestii automate, cum ar fi reîncercarea unui clip sau trecerea de la stock la bibliotecă. **Aprobă** pornește acțiunea disponibilă pe acel clip. **Respinge** păstrează decizia în jurnal. O instrucțiune scrisă manual poate produce o nouă sugestie. Ideile de cod și celelalte îmbunătățiri rămân planuri în chat.
+- API: `GET /history` listează joburi și încercări, `GET /history/{job_id}` afișează detalii, `POST /history/{job_id}/chat` primește o întrebare, iar `PATCH /history/{job_id}/suggestions/{id}` primește `{"approve": true}` sau `false`.
+
 ## 9. Modurile de lucru
 
 | Variabilă | Ce face |

@@ -16,8 +16,10 @@ import time
 import traceback
 import unicodedata
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from datetime import datetime, timezone
 from pathlib import Path
 from app import stock
+from app import history
 
 ROOT = Path(__file__).resolve().parent.parent
 OUTPUTS = ROOT / "outputs"
@@ -109,6 +111,7 @@ def new_job(job_id, song, lyrics_txt, artist, title, language, vibe, font="monts
         "language": language,
         "detected_language": None,
         "vibe": vibe,
+        "requested_vibe": vibe,
         "font": font,
         "duration": None,
         "status": {
@@ -137,7 +140,9 @@ def fail(job_id, text):
         return
     data["status"]["step"] = "error"
     data["status"]["text"] = text
+    data["finished_at"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
     write_job(job_id, data)
+    history.record(job_id, "error", text)
 
 
 def _log(job_id, message):
@@ -162,8 +167,11 @@ class _Job:
     def update(self, fn=None, step=None, percent=None, text=None):
         with _JOB_LOCK:
             st = self.data["status"]
+            previous = st["step"]
             if step is not None:
                 st["step"] = step
+                if step != previous and step in ("error", "done"):
+                    self.data["finished_at"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
             if percent is not None:
                 st["percent"] = percent
             if text is not None:
@@ -171,12 +179,16 @@ class _Job:
             if fn is not None:
                 fn(self.data)
             _write_atomic(job_file(self.id), self.data)
+        if step is not None and step != previous:
+            history.record(self.id, "error" if step == "error" else "step",
+                           text or step, step=step, percent=percent)
 
     def simulate(self, name):
         def f(d):
             if name not in d["status"]["simulated"]:
                 d["status"]["simulated"].append(name)
         self.update(f)
+        history.record(self.id, "warning", f"Pasul {name} a folosit date de probă.")
 
     def snapshot(self):
         with _JOB_LOCK:
@@ -470,6 +482,7 @@ def _step_lyrics(job, fake):
         except Exception:
             _log(job.id, traceback.format_exc())
             transcription_error = True
+            history.record(job.id, "warning", "Transcrierea a eșuat. Continuăm cu șabloanele fără versuri.")
             language = None
             words_by_hook = [[] for _ in hooks]
     else:
@@ -553,6 +566,8 @@ def _step_captions(job, fake):
         x["pov_texts"] = list(res.get("pov_texts", []))
         x["captions_source"] = res.get("source")
     job.update(f, percent=50, text="Caption-urile sunt gata")
+    if res.get("warning"):
+        history.record(job.id, "warning", res["warning"])
 
 
 def _step_render(job):
@@ -598,6 +613,10 @@ def _step_render(job):
             if state["rendered"]:
                 st["eta_seconds"] = round((time.monotonic() - render_started) * (total - n) / n)
             _write_atomic(job_file(job.id), job.data)
+        clip = clips[i]
+        history.record(job.id, "clip_ok" if ok else "clip_error",
+                       error or ("Clip randat" if render_clip else "Clip simulat"),
+                       clip=clip["id"], template=clip["template"], source=clip.get("source"))
 
     def work(i):
         c = clips[i]
@@ -623,6 +642,7 @@ def _step_render(job):
     else:
         if any(c.get("source") == "stock" for c in clips):
             job.update(text="Se caută fundaluri Pexels…")
+            history.record(job.id, "step", "Se caută fundaluri Pexels.", step="stock")
             cache = {}
             for clip in clips:
                 try:

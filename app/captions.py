@@ -257,7 +257,17 @@ def make_captions(lyrics_text, language, vibe=None, artist="", title=""):
         }
     except Exception as e:  # fără internet, fără credit, timeout, JSON greșit
         print("[captions] fallback:", type(e).__name__, ascii(str(e)))
-        return fallback(lang, given, artist, title)
+        result = fallback(lang, given, artist, title)
+        status = getattr(e, "status_code", None)
+        if not os.environ.get("ANTHROPIC_API_KEY"):
+            result["warning"] = "Caption-uri de rezervă: cheia Claude nu este configurată."
+        elif status in (401, 403):
+            result["warning"] = "Caption-uri de rezervă: Claude a refuzat accesul."
+        elif status == 429:
+            result["warning"] = "Caption-uri de rezervă: Claude a limitat solicitările."
+        else:
+            result["warning"] = "Caption-uri de rezervă: Claude nu a furnizat un rezultat utilizabil."
+        return result
 
 
 if __name__ == "__main__":
