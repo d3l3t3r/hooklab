@@ -131,6 +131,13 @@ section { margin-top: 56px; }
   *, *::before, *::after { animation: none !important; transition: none !important; }
   .hook { opacity: 1; transform: none; }
 }
+  .lyrics-timeline { display:grid; gap:.3rem; padding:0; margin:.6rem 0; list-style:none; max-height:18rem; overflow:auto }
+  .lyrics-timeline[hidden] { display:none }
+  .lyrics-timeline li { display:flex; flex-wrap:wrap; gap:.4rem; align-items:center }
+  .lyrics-timeline button { text-align:left }
+  .lyrics-timeline time { display:inline-block; min-width:8.5rem; font-variant-numeric:tabular-nums }
+  .lyrics-timeline .uncertain { border-inline-start:3px solid #e8ab57; background:#e8ab571c; padding:.3rem }
+  .lyrics-timeline button:focus-visible { outline:2px solid #e8ab57; outline-offset:2px }
 </style>
 </head>
 <body>
@@ -413,7 +420,9 @@ section { margin-top: 56px; }
               '<div><div class="label" data-f="co"></div><div class="bar"><i data-f="coBar"></i></div></div>' +
             "</div>" +
             '<button class="btn gold" type="button" data-f="play">▶ ASCULTĂ MOMENTUL</button>' +
-            '<p data-f="lyrics"></p><p class="label status-err" data-f="review" role="status" hidden></p>' +
+            '<p class="label" data-f="lyrics-title" hidden>Versuri și timpi în piesă</p>' +
+            '<ul class="lyrics-timeline" data-f="lyrics" aria-label="Versuri și timpi în piesă" hidden></ul>' +
+            '<p class="label status-err" data-f="review" role="status" hidden></p>' +
             '<details data-f="editor" hidden><summary>Corectează intervalul și versurile</summary>' +
               '<label>Start (s) <input data-edit="start" type="number" min="0" step="0.01"></label> ' +
               '<label>Final (s) <input data-edit="end" type="number" min="0" step="0.01"></label>' +
@@ -445,26 +454,15 @@ section { margin-top: 56px; }
     if (h.suggested) meta += " · RECOMANDAT: " + String(h.suggested).toUpperCase();
     f("meta").textContent = meta;
     f("reason").textContent = h.reason ? h.reason.charAt(0).toUpperCase() + h.reason.slice(1) + "." : "";
-    f("lyrics").textContent = (h.words || []).map(function (w) { return w.word; }).join(" ");
-    var ranges = (h.lyrics_review || []).map(function (r) {
-      return r.start.toFixed(2) + "–" + r.end.toFixed(2) + " s";
-    });
+    renderLyrics(card, job, h, key);
     var notices = {
-      needs_review: "Verificare manuală necesară: " + ranges.join(", "),
+      needs_review: "Pasajele neclare sunt marcate în lista de mai sus.",
       error: "Transcrierea a eșuat. Poți adăuga versurile manual.",
       simulated: "Versuri de probă. Verifică sau corectează înainte de export.",
       no_vocals: "Nu sunt suficiente cuvinte detectate pentru karaoke."
     };
     f("review").textContent = notices[h.lyrics_status] || "";
     f("review").hidden = !f("review").textContent;
-    if (h.lyrics_status === "needs_review" && job.song) {
-      (h.lyrics_review || []).forEach(function (range) {
-        var cue = el('<button class="btn" type="button"></button>');
-        cue.textContent = "Ascultă " + range.start.toFixed(2) + "–" + range.end.toFixed(2) + " s";
-        cue.addEventListener("click", function () { togglePlay(card, key, range); });
-        f("review").append(" ", cue);
-      });
-    }
     f("editor").hidden = MODE !== "live" || job.status.step !== "done";
     f("editor").querySelector('[data-edit="save"]').disabled = job.revision?.status === "pending";
     if (card._counted) f("score").textContent = num(h.score);
@@ -500,6 +498,47 @@ section { margin-top: 56px; }
 
   var TEMPLATE_NAMES = { karaoke: "Karaoke", pov: "POV", beatcut: "Beatcut" };
 
+  function lyricTime(seconds) {
+    var ms = Math.round(seconds * 1000);
+    return String(Math.floor(ms / 60000)).padStart(2, "0") + ":" +
+      String(Math.floor(ms / 1000) % 60).padStart(2, "0") + "." +
+      String(ms % 1000).padStart(3, "0");
+  }
+
+  function renderLyrics(card, job, hook, key) {
+    var list = card.querySelector('[data-f="lyrics"]');
+    var timeline = [
+      ...(hook.words || []).map(function (word) { return {...word, uncertain: false}; }),
+      ...(hook.lyrics_review || []).map(function (range) { return {...range, uncertain: true}; })
+    ].sort(function (a, b) { return a.start - b.start || Number(b.uncertain) - Number(a.uncertain); });
+    var editable = MODE === "live" && job.status?.step === "done";
+    var signature = JSON.stringify([timeline, editable, job.song]);
+    if (list.dataset.signature === signature) return;
+    list.dataset.signature = signature;
+    list.replaceChildren();
+    list.hidden = !timeline.length;
+    card.querySelector('[data-f="lyrics-title"]').hidden = list.hidden;
+    timeline.forEach(function (entry) {
+      var row = document.createElement("li");
+      row.classList.toggle("uncertain", entry.uncertain);
+      var cue = el('<button type="button" class="btn"><time></time> <span></span></button>');
+      var interval = lyricTime(entry.start) + "–" + lyricTime(entry.end);
+      cue.querySelector("time").textContent = interval;
+      cue.querySelector("span").textContent = entry.uncertain ? "Neclar · verifică manual" : entry.word;
+      cue.setAttribute("aria-label", "Ascultă " + cue.textContent);
+      cue.disabled = !job.song;
+      cue.addEventListener("click", function () { togglePlay(card, key, entry); });
+      row.append(cue);
+      if (entry.uncertain && editable) {
+        var correct = el('<button type="button" class="btn">Corectează pasajul</button>');
+        correct.setAttribute("aria-label", "Corectează pasajul " + interval);
+        correct.addEventListener("click", function () { card._editAt(entry.start); });
+        row.append(correct);
+      }
+      list.append(row);
+    });
+  }
+
   async function revise(path, method, data) {
     var job = state.job;
     var response = await fetch("/jobs/" + encodeURIComponent(job.job_id) + path, {
@@ -529,6 +568,21 @@ section { margin-top: 56px; }
         editor.dataset.loaded = "1";
       }
     });
+    card._editAt = function (seconds) {
+      if (!editor.dataset.loaded) {
+        load(card._hook);
+        editor.dataset.loaded = "1";
+      }
+      editor.open = true;
+      var words = field("words");
+      var offset = 0;
+      for (var line of words.value.split("\n")) {
+        if (Number(line.trim().split(/\s+/)[0].replace(",", ".")) >= seconds) break;
+        offset += line.length + 1;
+      }
+      words.focus();
+      words.setSelectionRange(offset, offset);
+    };
     field("restore").addEventListener("click", function () { load(card._hook.automatic || card._hook); });
     function bounds() {
       var start = field("start").valueAsNumber, end = field("end").valueAsNumber;
