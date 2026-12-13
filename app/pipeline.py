@@ -122,6 +122,7 @@ def new_job(job_id, song, lyrics_txt, artist, title, language, vibe, font="monts
         },
         "beats": [],
         "downbeats": [],
+        "waveform": [],
         "hooks": [],
         "captions": [],
         "hashtags": [],
@@ -460,17 +461,73 @@ def _step_hooks(job, fake):
         for h in hooks:
             h.setdefault("words", [])
         beats, downbeats = res.get("beats", []), res.get("downbeats", [])
+        waveform = res.get("waveform", [])
         duration = res.get("duration")
     else:
         job.simulate("hooks")
         hooks = copy.deepcopy(fake["hooks"])
         beats, downbeats, duration = fake["beats"], fake["downbeats"], fake["duration"]
+        waveform = fake.get("waveform", [])
 
     def f(x):
         x["hooks"], x["beats"], x["downbeats"], x["duration"] = hooks, beats, downbeats, duration
+        x["waveform"] = waveform
     job.update(f, percent=15, text="Momentele sunt gata")
     if duration is not None and duration < MIN_DURATION:
         raise _TooShort()
+
+
+def _web_lyrics(job, d, out_dir):
+    """Fără .txt urcat: 1) identifică piesa cu Shazam → LRCLIB, 2) fallback LRCLIB formular/filename, 3) Whisper."""
+    try:
+        from app import lyrics_web, shazam_id
+
+        found = None
+        identified = None
+        song_path = ROOT / d["song"]
+        if song_path.is_file():
+            job.update(text="Se identifică piesa (Shazam)…")
+            identified = shazam_id.identify_song(str(song_path), d.get("duration"))
+        if identified:
+            shazam_artist, shazam_title = identified["artist"], identified["title"]
+
+            def save_id(x):
+                x["identified_by"] = "shazam"
+                x["identified_artist"] = shazam_artist
+                x["identified_title"] = shazam_title
+                if not x.get("artist"):
+                    x["artist"] = shazam_artist
+                if not x.get("title"):
+                    x["title"] = shazam_title
+
+            job.update(save_id, text="Piesă identificată: %s – %s. Se caută versurile…" % (shazam_artist, shazam_title))
+            history.record(job.id, "step", "Piesă identificată prin Shazam: %s – %s" % (shazam_artist, shazam_title))
+            found = lyrics_web.find_lyrics(shazam_artist, shazam_title, "", d.get("duration"))
+
+        if not found:
+            job.update(text="Se caută versurile pe internet…")
+            found = lyrics_web.find_lyrics(d.get("artist"), d.get("title"),
+                                           d.get("input_filename") or "", d.get("duration"))
+        if not found:
+            history.record(job.id, "step",
+                           "Nu am găsit versurile online (piesă nelansată sau negăsită); transcriem automat cu AI.")
+            return None
+        path = out_dir + "/lyrics.txt"
+        (ROOT / path).write_text(found["text"].strip() + "\n", encoding="utf-8")
+        if found.get("synced"):
+            (ROOT / (out_dir + "/synced.lrc")).write_text(found["synced"].strip() + "\n", encoding="utf-8")
+
+        origin = "Shazam + LRCLIB" if identified else "LRCLIB"
+
+        def f(x):
+            x["lyrics_txt"] = path
+            x["lyrics_source"] = "%s: %s – %s" % (origin, found["artist"], found["title"])
+        job.update(f, text="Versuri găsite (%s): %s – %s" % (origin, found["artist"], found["title"]))
+        history.record(job.id, "step", "Versuri luate din %s: %s – %s" % (origin, found["artist"], found["title"]))
+        return path
+    except Exception:
+        _log(job.id, "[lyrics_web]\n" + traceback.format_exc())
+        return None
 
 
 def _step_lyrics(job, fake):
@@ -481,7 +538,16 @@ def _step_lyrics(job, fake):
     lyrics_txt = (out_dir + "/lyrics.txt") if d.get("lyrics_txt") else None
     requested = d["language"]
 
+    # HOOKLAB_WHISPER_ONLY=1: doar ce aude Whisper (fără .txt urcat, fără LRCLIB), ca test
+    whisper_only = os.environ.get("HOOKLAB_WHISPER_ONLY") == "1"
+    if whisper_only:
+        lyrics_txt = None
+        job.update(lambda x: x.update(lyrics_txt=None, lyrics_source="doar Whisper"))
+        history.record(job.id, "step", "Mod doar Whisper: fără versuri din fișier sau de pe internet.")
+
     get_words = _function(job, "lyrics", "get_words")
+    if get_words and not lyrics_txt and not whisper_only:
+        lyrics_txt = _web_lyrics(job, d, out_dir)
     review_by_hook = []
     sections = []
     reference_lines = []
@@ -519,8 +585,11 @@ def _step_lyrics(job, fake):
                 words_by_hook.append([])
     if lyrics_txt and not reference_lines:
         try:
-            from app.lyrics import _read_lyrics
-            reference_lines = [{"text": line, "status": "needs_review"} for line in _read_lyrics(lyrics_txt)]
+            from app.lyrics import _is_heading, _read_lyrics
+            reference_lines = [
+                {"text": line, "status": "heading" if _is_heading(line) else "needs_review"}
+                for line in _read_lyrics(lyrics_txt)
+            ]
         except (OSError, UnicodeError):
             history.record(job.id, "warning", "Fișierul cu versuri nu a putut fi citit ca text UTF-8.")
     if not language:

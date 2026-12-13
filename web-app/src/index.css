@@ -198,3 +198,30 @@ details summary { cursor:pointer; margin:.6rem 0; color:var(--gold2); }
 
 .reference-lyrics .reference-heading { display:block; padding-top:.75rem; color:var(--gold2); }
 .reference-lyrics .reference-review { padding:2px 6px; font-size:11px; vertical-align:middle; }
+
+.hook-actions { margin:6px 0 8px; }
+.ig-trim { display:grid; gap:10px; }
+.ig-header { display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; }
+.ig-header strong { color:var(--gold2); font-variant-numeric:tabular-nums; }
+.ig-wave { position:relative; height:64px; border-radius:12px; background:var(--card); border:1px solid var(--line);
+  overflow:hidden; user-select:none; touch-action:none; cursor:pointer; }
+.ig-bars { position:absolute; inset:8px 4px; display:flex; align-items:center; gap:1px; pointer-events:none; }
+.ig-bar { flex:1 1 0; min-width:1px; border-radius:2px; background:#5c5c64; transition:background .12s; }
+.ig-bar.inside { background:var(--gold2); }
+.ig-dim { position:absolute; top:0; bottom:0; background:#0b0b0cb8; pointer-events:none; }
+.ig-dim-left { left:0; width:var(--trim-left,0%); }
+.ig-dim-right { left:var(--trim-right,100%); right:0; }
+.ig-window { position:absolute; top:0; bottom:0; left:var(--trim-left,0%); right:calc(100% - var(--trim-right,100%));
+  border-block:3px solid var(--gold2); background:#e0c26518; cursor:grab; display:grid; place-items:center; touch-action:none; }
+.ig-window:active { cursor:grabbing; }
+.ig-grip { font:700 11px/1 var(--mono); color:#191919; background:var(--gold2); padding:3px 7px; border-radius:999px;
+  pointer-events:none; white-space:nowrap; box-shadow:0 2px 8px #0008; }
+.ig-handle { position:absolute; top:0; bottom:0; width:14px; background:var(--gold2); cursor:ew-resize; touch-action:none; }
+.ig-handle::after { content:""; position:absolute; top:50%; left:50%; width:2px; height:22px; transform:translate(-50%,-50%);
+  background:#191919; border-radius:2px; }
+.ig-handle-left { left:0; border-radius:4px 0 0 4px; }
+.ig-handle-right { right:0; border-radius:0 4px 4px 0; }
+.ig-playhead { position:absolute; top:0; bottom:0; width:2px; left:var(--trim-position,0%); background:var(--text);
+  box-shadow:0 0 6px #fff8; pointer-events:none; z-index:4; }
+.sync-bar { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:8px;
+  padding:10px 12px; border:1px solid var(--line); border-radius:10px; background:var(--bg); }

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react"
+import { useEffect, useMemo, useRef, useState } from "react"
 import { around, fileUrl, time } from "../api"
 
 function makeLines(words, review) {
@@ -21,12 +21,32 @@ function replaceWords(words, range, text) {
   const inside = words.filter(word => word.start >= range.start && word.end <= range.end)
   const tokens = text.trim().split(/\s+/).filter(Boolean)
   const width = (range.end - range.start) / tokens.length
-  if (tokens.length !== inside.length && width < .015) throw new Error("Fragmentul este prea scurt pentru textul introdus.")
+  if (tokens.length && tokens.length !== inside.length && width < .015) {
+    throw new Error("Fragmentul este prea scurt pentru textul introdus.")
+  }
   const edits = tokens.map((word, i) => tokens.length === inside.length
     ? { ...inside[i], word }
-    : { word, start:range.start+i*width, end:i===tokens.length-1 ? range.end : range.start+(i+1)*width })
+    : { word, start:Number((range.start+i*width).toFixed(2)), end:Number((i===tokens.length-1 ? range.end : range.start+(i+1)*width).toFixed(2)) })
   return words.filter(word => word.start < range.start || word.end > range.end)
     .concat(edits).sort((a,b) => a.start-b.start)
+}
+
+function shiftWords(words, delta, minStart, maxEnd) {
+  let prevEnd = minStart
+  const shifted = []
+  for (const w of words) {
+    const dur = Math.max(0.04, w.end - w.start)
+    let start = Math.max(minStart, Math.min(maxEnd - 0.04, w.start + delta))
+    if (start < prevEnd) start = prevEnd
+    let end = Math.min(maxEnd, Math.max(start + 0.04, start + dur))
+    if (end <= start + 0.005) continue
+    start = Number(start.toFixed(2))
+    end = Number(end.toFixed(2))
+    if (end <= start) continue
+    shifted.push({ ...w, start, end })
+    prevEnd = end
+  }
+  return shifted
 }
 
 function parseWords(text) {
@@ -37,6 +57,32 @@ function parseWords(text) {
   })
 }
 const timedText = (words) => words.map(w => `${w.start} ${w.end} ${w.word}`).join("\n")
+
+function fallbackWaveform(count = 140) {
+  return Array.from({ length: count }, (_, i) => {
+    const x = i / count
+    const base = 30 + 38 * Math.abs(Math.sin(x * Math.PI * 5.5)) + 22 * Math.abs(Math.sin(x * 37.3))
+    return Math.max(14, Math.min(96, Math.round(base)))
+  })
+}
+
+function findPhraseStart(job, currentStart) {
+  const allWords = (job.lyrics_sections || [])
+    .flatMap(section => section.words || [])
+    .slice()
+    .sort((a, b) => a.start - b.start)
+  if (!allWords.length) return null
+  // Caută cuvântul care conține sau e imediat înainte/după currentStart
+  let idx = allWords.findIndex(w => w.end >= currentStart - 0.15)
+  if (idx < 0) idx = allWords.length - 1
+  // Mergi înapoi până la începutul frazei (pauză > 0.55 s sau max 8 cuvinte)
+  let steps = 0
+  while (idx > 0 && steps < 8 && (allWords[idx].start - allWords[idx - 1].end) <= 0.55) {
+    idx--
+    steps++
+  }
+  return Math.max(0, Number((allWords[idx].start - 0.30).toFixed(2)))
+}
 
 export function usePlayback(job) {
   const player = useRef(null)
@@ -132,11 +178,23 @@ export function ReferenceLyrics({ lines, duration, playback }) {
 
 function TrimEditor({ start, end, setBounds, job, playback, owner }) {
   const video = useRef(null)
-  const duration = job.duration
+  const trackRef = useRef(null)
+  const dragRef = useRef(null)
+  const duration = Number(job.duration) || 0
   const active = playback.active === owner + "-trim"
   const maximum = Math.floor(duration * 100) / 100
-  const left = Math.max(0, Math.min(100, Number(start) / duration * 100))
-  const right = Math.max(left, Math.min(100, Number(end) / duration * 100))
+  const sNum = Number(start) || 0
+  const eNum = Number(end) || 0
+  const clipLen = Math.max(0, eNum - sNum)
+  const left = duration ? Math.max(0, Math.min(100, sNum / duration * 100)) : 0
+  const right = duration ? Math.max(left, Math.min(100, eNum / duration * 100)) : 100
+  const playPos = duration ? Math.max(0, Math.min(100, (active ? playback.position : sNum) / duration * 100)) : 0
+  const bars = useMemo(
+    () => (Array.isArray(job.waveform) && job.waveform.length >= 20 ? job.waveform : fallbackWaveform(140)),
+    [job.waveform]
+  )
+  const hasLyrics = (job.lyrics_sections || []).some(s => (s.words || []).length > 0)
+
   useEffect(() => {
     if (!active && video.current && !video.current.paused) video.current.pause()
   }, [active])
@@ -145,35 +203,146 @@ function TrimEditor({ start, end, setBounds, job, playback, owner }) {
       video.current.currentTime = playback.position
     }
   }, [active, playback.position])
-  function change(event, edge) {
-    const value = Number(event.target.value)
-    playback.stop()
-    if (edge === "start") setBounds({ start:Math.min(Number(end)-8,Math.max(0,Number(end)-20,value)).toFixed(2), end })
-    else setBounds({ start, end:Math.max(Number(start)+8,Math.min(maximum,Number(start)+20,value)).toFixed(2) })
-  }
-  function preview() {
-    if (active) { playback.stop(); return }
-    if (!validBounds(start,end,duration)) return
-    playback.play(owner+"-trim",{start:Number(start),end:Number(end)},false,() => {
+
+  function playRange(nextStart, nextEnd) {
+    if (!validBounds(nextStart, nextEnd, duration)) return
+    playback.play(owner + "-trim", { start: Number(nextStart), end: Number(nextEnd) }, false, () => {
       if (!video.current) return
-      video.current.currentTime=Number(start)
-      video.current.play().catch(()=>{})
+      video.current.currentTime = Number(nextStart)
+      video.current.play().catch(() => {})
     })
   }
-  return <div className="trim">
+
+  function preview() {
+    if (active) { playback.stop(); return }
+    playRange(start, end)
+  }
+
+  function startDrag(event, mode) {
+    if (!trackRef.current || !duration) return
+    event.preventDefault()
+    event.stopPropagation()
+    playback.stop()
+    event.currentTarget.setPointerCapture?.(event.pointerId)
+    const rect = trackRef.current.getBoundingClientRect()
+    dragRef.current = {
+      mode,
+      startX: event.clientX,
+      rectWidth: Math.max(1, rect.width),
+      initStart: sNum,
+      initEnd: eNum,
+      lastStart: sNum,
+      lastEnd: eNum,
+    }
+  }
+
+  function onDragMove(event) {
+    const drag = dragRef.current
+    if (!drag) return
+    const deltaSec = ((event.clientX - drag.startX) / drag.rectWidth) * duration
+    let nextStart = drag.initStart
+    let nextEnd = drag.initEnd
+    if (drag.mode === "move") {
+      const span = drag.initEnd - drag.initStart
+      nextStart = Math.max(0, Math.min(maximum - span, drag.initStart + deltaSec))
+      nextEnd = nextStart + span
+    } else if (drag.mode === "start") {
+      nextStart = Math.max(0, Math.min(drag.initEnd - 8, Math.max(drag.initEnd - 20, drag.initStart + deltaSec)))
+    } else if (drag.mode === "end") {
+      nextEnd = Math.min(maximum, Math.max(drag.initStart + 8, Math.min(drag.initStart + 20, drag.initEnd + deltaSec)))
+    }
+    nextStart = Number(nextStart.toFixed(2))
+    nextEnd = Number(nextEnd.toFixed(2))
+    drag.lastStart = nextStart
+    drag.lastEnd = nextEnd
+    setBounds({ start: nextStart.toFixed(2), end: nextEnd.toFixed(2) })
+    if (video.current && video.current.readyState >= 1) video.current.currentTime = nextStart
+  }
+
+  function endDrag() {
+    const drag = dragRef.current
+    if (!drag) return
+    dragRef.current = null
+    playRange(drag.lastStart, drag.lastEnd)
+  }
+
+  function clickTrack(event) {
+    if (dragRef.current || !trackRef.current || !duration) return
+    if (event.target.closest(".ig-window")) return
+    const rect = trackRef.current.getBoundingClientRect()
+    const ratio = Math.max(0, Math.min(1, (event.clientX - rect.left) / Math.max(1, rect.width)))
+    const span = Math.max(8, Math.min(20, clipLen || 12))
+    const targetStart = Math.max(0, Math.min(maximum - span, ratio * duration - span / 2))
+    const nextStart = Number(targetStart.toFixed(2))
+    const nextEnd = Number((nextStart + span).toFixed(2))
+    setBounds({ start: nextStart.toFixed(2), end: nextEnd.toFixed(2) })
+    playRange(nextStart, nextEnd)
+  }
+
+  function onWindowKeyDown(event) {
+    if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return
+    event.preventDefault()
+    const step = (event.shiftKey ? 0.1 : 0.5) * (event.key === "ArrowRight" ? 1 : -1)
+    const span = eNum - sNum
+    const nextStart = Math.max(0, Math.min(maximum - span, sNum + step))
+    const nextEnd = nextStart + span
+    setBounds({ start: nextStart.toFixed(2), end: nextEnd.toFixed(2) })
+  }
+
+  function snapToPhrase() {
+    const snapped = findPhraseStart(job, sNum)
+    if (snapped === null) return
+    const span = Math.max(8, Math.min(20, clipLen || 12))
+    const nextStart = Math.max(0, Math.min(maximum - span, snapped))
+    const nextEnd = Number((nextStart + span).toFixed(2))
+    setBounds({ start: nextStart.toFixed(2), end: nextEnd.toFixed(2) })
+    playRange(nextStart, nextEnd)
+  }
+
+  return <div className="trim ig-trim">
     {job.source_video && <video ref={video} className="trim-video" src={fileUrl(job.source_video)} aria-label="Previzualizare video original" playsInline muted preload="metadata"
-      onLoadedMetadata={event => {event.currentTarget.currentTime=Number(start)}} />}
-    <div className="trim-controls">
-      <label>Start (s) <input aria-label="Start (s)" type="number" step=".01" min="0" max={maximum} value={start} onChange={event=>setBounds({start:event.target.value,end})} /></label>
-      <button className="btn" type="button" onClick={preview} disabled={!validBounds(start,end,duration)}>{active?"■ Oprește previzualizarea":"▶ Ascultă selecția"}</button>
-      <label>Final (s) <input aria-label="Final (s)" type="number" step=".01" min="0" max={maximum} value={end} onChange={event=>setBounds({start,end:event.target.value})} /></label>
+      onLoadedMetadata={event => {event.currentTarget.currentTime=sNum}} />}
+    <div className="ig-header">
+      <span className="label">Trage fereastra pe piesă (stil Instagram) · <strong>{time(sNum)} – {time(eNum)}</strong> ({clipLen.toFixed(1)} s)</span>
+      <div className="actions">
+        <button className="btn primary" type="button" onClick={preview} disabled={!validBounds(start,end,duration)}>
+          {active ? "■ Oprește" : "▶ Ascultă selecția"}
+        </button>
+        {hasLyrics && <button className="btn" type="button" onClick={snapToPhrase} title="Aliniază începutul la începutul versului">
+          ↤ Începe cu vers complet
+        </button>}
+      </div>
     </div>
-    <div className="trim-track" style={{"--trim-left":left+"%","--trim-right":right+"%","--trim-position":(active ? playback.position/duration*100 : left)+"%"}}>
-      <div className="trim-selection" /><div className="trim-playhead" />
-      <input className="trim-range" type="range" min="0" max={maximum} step=".01" value={start} aria-label="Începutul momentului" aria-valuetext={time(start)} onChange={e=>change(e,"start")} />
-      <input className="trim-range" type="range" min="0" max={maximum} step=".01" value={end} aria-label="Sfârșitul momentului" aria-valuetext={time(end)} onChange={e=>change(e,"end")} />
+
+    <div ref={trackRef} className="ig-wave" onClick={clickTrack}
+      style={{"--trim-left": left + "%", "--trim-right": right + "%", "--trim-position": playPos + "%"}}>
+      <div className="ig-bars" aria-hidden="true">
+        {bars.map((amp, i) => {
+          const pct = (i + 0.5) / bars.length * 100
+          const inside = pct >= left && pct <= right
+          return <span key={i} className={`ig-bar ${inside ? "inside" : ""}`} style={{ height: `${Math.max(12, amp)}%` }} />
+        })}
+      </div>
+      <div className="ig-dim ig-dim-left" aria-hidden="true" />
+      <div className="ig-dim ig-dim-right" aria-hidden="true" />
+      <div className="ig-window" role="slider" tabIndex={0} aria-label="Mută fereastra selectată din piesă"
+        aria-valuemin={0} aria-valuemax={maximum} aria-valuenow={sNum} aria-valuetext={`${time(sNum)} – ${time(eNum)}`}
+        onPointerDown={e => startDrag(e, "move")} onPointerMove={onDragMove} onPointerUp={endDrag} onPointerCancel={endDrag}
+        onKeyDown={onWindowKeyDown}>
+        <div className="ig-handle ig-handle-left" role="presentation" title="Trage pentru a schimba începutul (8–20 s)"
+          onPointerDown={e => startDrag(e, "start")} onPointerMove={onDragMove} onPointerUp={endDrag} onPointerCancel={endDrag} />
+        <span className="ig-grip" aria-hidden="true">⇄ {clipLen.toFixed(1)}s</span>
+        <div className="ig-handle ig-handle-right" role="presentation" title="Trage pentru a schimba finalul (8–20 s)"
+          onPointerDown={e => startDrag(e, "end")} onPointerMove={onDragMove} onPointerUp={endDrag} onPointerCancel={endDrag} />
+      </div>
+      <div className="ig-playhead" aria-hidden="true" />
     </div>
+
     <div className="trim-times label"><span>0:00</span><span>{time(duration)}</span></div>
+    <div className="trim-controls">
+      <label className="label">Start (s) <input aria-label="Start (s)" type="number" step=".05" min="0" max={maximum} value={start} onChange={event=>setBounds({start:event.target.value,end})} /></label>
+      <label className="label">Final (s) <input aria-label="Final (s)" type="number" step=".05" min="0" max={maximum} value={end} onChange={event=>setBounds({start,end:event.target.value})} /></label>
+    </div>
   </div>
 }
 
@@ -182,7 +351,7 @@ function validBounds(start,end,duration) {
   return start !== "" && end !== "" && Number(start)>=0 && Number(end)<=duration && length>=7.999 && length<=20.001
 }
 
-export function LyricsEditor({ item, hookIndex, editable, job, playback, revise }) {
+export function LyricsEditor({ item, hookIndex, editable, job, playback, revise, open: controlledOpen, onOpenChange }) {
   const isHook = hookIndex !== undefined
   const owner = isHook ? `hook-${hookIndex}` : `section-${item.id}`
   const review = item.review || item.lyrics_review || []
@@ -193,15 +362,22 @@ export function LyricsEditor({ item, hookIndex, editable, job, playback, revise 
   const [status,setStatus] = useState("")
   const [target,setTarget] = useState(null)
   const [text,setText] = useState("")
-  const [open,setOpen] = useState(false)
+  const [internalOpen,setInternalOpen] = useState(false)
   const [dirty,setDirty] = useState(false)
-  const sectionName = isHook ? "Corectează intervalul și versurile" : "Corectează secțiunea"
+  const [offsetAccum, setOffsetAccum] = useState(0)
+  const open = controlledOpen !== undefined ? controlledOpen : internalOpen
+  const setOpen = (next) => {
+    if (onOpenChange) onOpenChange(next)
+    else setInternalOpen(next)
+  }
+  const sectionName = isHook ? "Editează secvența audio și versurile" : "Corectează secțiunea"
 
   useEffect(() => {
     if (dirty) return
     setWords(timedText(item.words || []))
     setBounds({start:item.start,end:item.end})
     setLabel(item.label || "")
+    setOffsetAccum(0)
   }, [item.words,item.start,item.end,item.label,dirty])
 
   function restore() {
@@ -209,7 +385,24 @@ export function LyricsEditor({ item, hookIndex, editable, job, playback, revise 
     setWords(timedText(initial.words || []))
     setBounds({start:initial.start ?? item.start,end:initial.end ?? item.end})
     setLabel(initial.label ?? item.label ?? "")
+    setOffsetAccum(0)
     setDirty(true)
+  }
+
+  function nudgeLyrics(delta) {
+    try {
+      const parsed = parseWords(words)
+      if (!parsed.length) return
+      const minStart = Number(bounds.start)
+      const maxEnd = Number(bounds.end)
+      const next = shiftWords(parsed, delta, minStart, maxEnd)
+      setWords(timedText(next))
+      setOffsetAccum(prev => Number((prev + delta).toFixed(2)))
+      setDirty(true)
+      setStatus(`Versuri deplasate cu ${delta > 0 ? "+" : ""}${delta.toFixed(2)} s. Apasă „Salvează și regenerează”.`)
+    } catch (error) {
+      setStatus(error.message)
+    }
   }
 
   async function save(event) {
@@ -230,6 +423,7 @@ export function LyricsEditor({ item, hookIndex, editable, job, playback, revise 
       const result=await revise(isHook?`/hooks/${hookIndex}`:`/sections/${encodeURIComponent(item.id)}`,"PATCH",edit)
       setStatus(result.message || "Modificările au fost salvate.")
       setDirty(false)
+      setOffsetAccum(0)
     } catch (error) {setStatus(error.message)}
     finally {setWorking(false)}
   }
@@ -239,9 +433,18 @@ export function LyricsEditor({ item, hookIndex, editable, job, playback, revise 
       setWords(timedText(replaceWords(parseWords(words),target,text)))
       setTarget(null)
       setDirty(true)
-      setStatus("Text aplicat. Salvează pentru a păstra corecția.")
+      setStatus("Text aplicat. Salvează pentru a regenera clipurile cu noile versuri.")
     } catch (error) {setStatus(error.message)}
   }
+
+  function startAddManualLyrics() {
+    setTarget({ start: Number(bounds.start) + 0.3, end: Number(bounds.end) - 0.3 })
+    setText("")
+    setOpen(true)
+    setStatus("")
+  }
+
+  const parsedHasWords = words.trim().length > 0
 
   return <>
     <LyricRows words={item.words || []} review={review} duration={job.duration}
@@ -253,16 +456,28 @@ export function LyricsEditor({ item, hookIndex, editable, job, playback, revise 
         {target && <div className="lyric-fix">
           <label>Textul fragmentului<textarea rows="2" value={text} onChange={event=>setText(event.target.value)} autoFocus /></label>
           <div className="actions"><button className="btn" type="button" onClick={()=>playback.play(owner,around(target,job.duration))}>▶ Ascultă cu context</button>
-            <button type="button" className="btn primary" onClick={applyText}>Aplică textul</button></div>
+            <button type="button" className="btn primary" onClick={applyText}>Aplică textul</button>
+            <button type="button" className="btn" onClick={()=>setTarget(null)}>Renunță</button></div>
         </div>}
         {isHook ? <TrimEditor {...bounds} setBounds={value=>{setBounds(value);setDirty(true)}} job={job} playback={playback} owner={owner} />
           : <label>Nume <input value={label} maxLength="80" required onChange={e=>{setLabel(e.target.value);setDirty(true)}} /></label>}
-        <details><summary>Timpii exacți ai cuvintelor</summary>
+        {isHook && <div className="sync-bar">
+          <span className="label">Decalaj sincronizare versuri{offsetAccum ? ` (${offsetAccum > 0 ? "+" : ""}${offsetAccum.toFixed(2)}s)` : ""}:</span>
+          <div className="actions">
+            {[-0.25, -0.10, 0.10, 0.25].map(delta => (
+              <button key={delta} type="button" className="btn" disabled={!parsedHasWords} onClick={() => nudgeLyrics(delta)}>
+                {delta > 0 ? `+${delta.toFixed(2)}s` : `${delta.toFixed(2)}s`}
+              </button>
+            ))}
+            {!parsedHasWords && <button type="button" className="btn" onClick={startAddManualLyrics}>+ Adaugă versuri manual</button>}
+          </div>
+        </div>}
+        <details><summary>Avansat: timpii exacți ai cuvintelor</summary>
           <label>Start, final și cuvânt pe fiecare rând<textarea rows="5" spellCheck={false} value={words} onChange={e=>{setWords(e.target.value);setDirty(true)}} /></label>
         </details>
         <div className="actions">
           {(item.automatic || isHook) && <button type="button" className="btn" onClick={restore}>Încarcă propunerea automată</button>}
-          <button type="submit" className="btn primary" disabled={working || job.revision?.status==="pending"}>{isHook ? "Salvează și regenerează" : "Salvează secțiunea"}</button>
+          <button type="submit" className="btn primary" disabled={working || job.revision?.status==="pending"}>{isHook ? "Salvează și regenerează clipurile" : "Salvează secțiunea"}</button>
         </div>
         <p data-section-status={!isHook || undefined} className="label" role="status">{status}</p>
       </form>

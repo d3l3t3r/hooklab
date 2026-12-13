@@ -552,16 +552,34 @@ def _queue_revision(job_id, hook_index=None, edit=None, clip_id=None, section_id
                         section["automatic"] = {key: section[key] for key in ("label", "words", "review", "estimated")}
                     section["words"] = sorted(kept + additions, key=lambda w: w["start"])
                     section["review"] = unresolved_review(section["review"], section["words"])
+            interval_changed = (
+                abs(start - round(float(hook["start"]), 2)) > 0.005
+                or abs(end - round(float(hook["end"]), 2)) > 0.005
+            )
             hook.update(start=start, end=end, duration=length, words=words, has_vocals=bool(words),
                         lyrics_status="needs_review" if review else "manual", lyrics_review=review)
-            targets = [clip for clip in edited["clips"] if clip["hook_index"] == hook_index]
+            hook_clips = [clip for clip in edited["clips"] if clip["hook_index"] == hook_index]
+            upgraded = set()
+            for clip in hook_clips:
+                if words and clip.get("requested_template") == "karaoke" and clip["template"] != "karaoke":
+                    if "karaoke" in render.TEMPLATES:
+                        clip["template"] = "karaoke"
+                        upgraded.add(clip["id"])
+            if interval_changed:
+                targets = hook_clips
+            else:
+                # Modificare doar pe versuri/timpi: regenerăm doar clipurile care afișează versuri (sau tocmai promovate la karaoke).
+                targets = [
+                    clip for clip in hook_clips
+                    if clip["template"] in ("karaoke", "beatcut") or clip["id"] in upgraded
+                ]
             if any(c.get("source") != "stock" for c in targets):
                 targets = [c for c in targets if not (
                     c.get("source") == "stock" and c.get("status") == "error" and not c.get("backgrounds")
                 )]
             if not words and any(c["template"] == "karaoke" for c in targets):
                 raise HTTPException(400, "Adaugă cuvinte cu timpi pentru clipul karaoke existent.")
-            if not targets and words:
+            if not hook_clips and words:
                 targets = pipeline._plan_clips(
                     job_id, [hook], render.TEMPLATES, edited["captions"], edited["pov_texts"],
                     edited["vibe"], edited.get("source_video"), edited.get("source_mode", "library"),

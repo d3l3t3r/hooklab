@@ -12,7 +12,7 @@ Coordonatele sunt pe un ecran de 1080×1920. Culorile în fișierele .ass se scr
 - fundal: întunecat ușor (`eq=brightness=-0.08`) ca textul să se citească.
 
 ## karaoke
-- mărime: 84 px, bold
+- mărime: 92 px, bold
 - culoare text încă necântat: #FFFFFF (ASS `&H00FFFFFF`, SecondaryColour)
 - culoare cuvânt cântat: #FFE14D (ASS `&H004DE1FF`, PrimaryColour), efect `\kf` (se umple)
 - contur: #000000, 6 px
@@ -21,14 +21,14 @@ Coordonatele sunt pe un ecran de 1080×1920. Culorile în fișierele .ass se scr
 - rândul apare cu 0,2 s înaintea primului cuvânt și dispare la 0,3 s după ultimul, dar cel târziu când apare rândul următor (un singur rând pe ecran)
 
 ## pov
-- mărime: 92 px, black (cel mai gros)
+- mărime: 96 px, black (cel mai gros)
 - culoare: #FFFFFF, contur #000000 5 px
 - poziție: `\pos(489,420)`, aliniere 5 (centrul blocului de text la y = 420)
 - textul are maximum 60 de caractere, deci încape pe cel mult 3 rânduri (rupe singur, `WrapStyle: 0`) și rămâne în zona sigură (testat)
 - textul stă pe tot clipul, apare cu fade de 0,3 s (`\fad(300,0)`)
 
 ## beatcut
-- mărime: 76 px, bold
+- mărime: 84 px, bold
 - culoare: #FFFFFF, contur #000000 5 px
 - text: primul rând de vers al hook-ului, `\pos(489,360)`
 - fundalul se schimbă la fiecare al doilea beat, tăietură directă, 4–6 fundaluri diferite

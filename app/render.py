@@ -34,6 +34,9 @@ RENDER_TIMEOUT = 180
 _ENCODER_LOCK = Lock()
 _encoder = None
 
+_EDGE_PUNCT = ".,;:!?\"'„”“«»()[]…–— "
+_ASS_ESCAPE = str.maketrans({"\\": "＼", "{": "｛", "}": "｝"})
+
 
 def _run(*args, timeout=None):
     timeout = timeout or (PROBE_TIMEOUT if args[0] == "ffprobe" else RENDER_TIMEOUT)
@@ -82,8 +85,13 @@ def encode(command, destination):
         run("libx264")
 
 
-def audio_filter(duration):
-    return (f"afade=t=in:st=0:d=0.3,afade=t=out:st={max(0, duration - 0.5):.3f}:d=0.5,"
+def audio_filter(duration, start=None):
+    """Tăiere audio sample-accurate (atrim + asetpts=PTS-STARTPTS) + fade + loudnorm."""
+    prefix = (
+        f"atrim=start={max(0.0, float(start)):.3f}:duration={float(duration):.3f},asetpts=PTS-STARTPTS,"
+        if start is not None else "asetpts=PTS-STARTPTS,"
+    )
+    return (f"{prefix}afade=t=in:st=0:d=0.3,afade=t=out:st={max(0, duration - 0.5):.3f}:d=0.5,"
             "loudnorm=I=-14:TP=-1.5:LRA=11,aresample=44100")
 
 
@@ -124,41 +132,100 @@ def _ass_time(centiseconds):
     return f"{hours}:{minutes:02d}:{seconds:02d}.{fraction:02d}"
 
 
-def _karaoke(words, start, duration, font="montserrat"):
+def _format_lyric_word(word):
+    """Litere mici complet, diacritice + cratime/apostrofuri interne păstrate, fără punctuație la capete."""
+    text = " ".join(str(word or "").split())
+    cleaned = text.strip(_EDGE_PUNCT)
+    if not cleaned:
+        return ""
+    return cleaned.lower().translate(_ASS_ESCAPE)
+
+
+def _format_lyric_line(text):
+    """Formatează un rând întreg de vers (lowercase, fără punctuație marginală, ASS-safe)."""
+    parts = [_format_lyric_word(token) for token in str(text or "").split()]
+    return " ".join(part for part in parts if part)
+
+
+def _karaoke(words, start, duration, font="montserrat", tidy=True):
     end = start + duration
-    groups = []
+    dur_cs = round(duration * 100)
+
+    # 1. Normalizare cuvinte: sortare, clamping durată anormală (pauza de dinaintea vocii) și monotonie strictă.
+    normalized = []
+    prev_finish = 0
+    prev_ends_punct = False
     for word in sorted(words, key=lambda item: item["start"]):
         if word["end"] <= start or word["start"] >= end:
             continue
-        begin = round(max(0, word["start"] - start) * 100)
-        finish = round(min(duration, word["end"] - start) * 100)
-        value = " ".join(str(word["word"]).split()).translate(
-            str.maketrans({"\\": "＼", "{": "｛", "}": "｝"})
-        )
-        if not value or finish <= begin:
+        raw_text = " ".join(str(word["word"]).split())
+        value = _format_lyric_word(raw_text)
+        if not value:
             continue
-        if not groups or len(groups[-1]) == 5 or begin - groups[-1][-1][1] > 60:
-            groups.append([])
-        groups[-1].append((begin, finish, value))
-    if not groups:
+        begin = round(max(0.0, word["start"] - start) * 100)
+        finish = round(min(duration, word["end"] - start) * 100)
+        if finish <= begin:
+            continue
+
+        starts_upper = raw_text[:1].isupper()
+        ends_punct = raw_text[-1:] in ",.;!?"
+        alpha_len = max(1, sum(ch.isalnum() for ch in value))
+        raw_dur = finish - begin
+        # Whisper începe frecvent primul cuvânt al unei fraze pe liniștea anterioară (1.0–3.0 s).
+        max_natural = max(75, alpha_len * 14 + 30)
+        phrase_start = (not normalized) or (begin - prev_finish >= 20) or starts_upper or prev_ends_punct
+        if raw_dur > max_natural and (phrase_start or raw_dur > max(110, alpha_len * 16 + 40)):
+            target_dur = max(45, alpha_len * 11 + 22)
+            begin = max(begin, finish - target_dur)
+
+        if begin < prev_finish:
+            begin = prev_finish
+        if finish <= begin:
+            finish = min(dur_cs, begin + 1)
+        if finish <= begin:
+            continue
+
+        normalized.append((begin, finish, value, starts_upper, ends_punct))
+        prev_finish = finish
+        prev_ends_punct = ends_punct
+
+    if not normalized:
         raise ValueError("Hook-ul nu are cuvinte cu timpi pentru karaoke.")
 
+    # 2. Grupare în rânduri (detectăm verse_break din indiciile originale înainte de lowercase).
+    groups = []
+    for item in normalized:
+        begin, finish, value, starts_upper, ends_punct = item
+        verse_break = bool(groups) and len(groups[-1]) >= 2 and (
+            starts_upper or groups[-1][-1][4]
+        )
+        if not groups or len(groups[-1]) == 5 or begin - groups[-1][-1][1] > 60 or verse_break:
+            groups.append([])
+        groups[-1].append(item)
+
+    # 3. Generare Dialogue fără tăierea ultimului cuvânt și fără drift la \k / \kf.
     lines = []
+    prev_right = 0
     for index, group in enumerate(groups):
-        left = max(0, group[0][0] - 20)
-        right = min(round(duration * 100), group[-1][1] + 30)
-        if index + 1 < len(groups):
-            right = min(right, max(0, groups[index + 1][0][0] - 20))
+        first_begin = group[0][0]
+        last_finish = group[-1][1]
+        next_begin = groups[index + 1][0][0] if index + 1 < len(groups) else dur_cs
+
+        left = max(prev_right, first_begin - 18)
+        right = min(dur_cs, last_finish + 25, next_begin)
+        right = max(right, last_finish)
         if right <= left:
             continue
+
         cursor = left
         words_ass = []
-        for begin, finish, value in group:
+        for begin, finish, value, _, _ in group:
             pause = max(0, begin - cursor)
             tag = f"{{\\k{pause}}}" if pause else ""
             word_length = max(1, finish - max(cursor, begin))
             words_ass.append(f"{tag}{{\\kf{word_length}}}{value}")
-            cursor += pause + word_length
+            cursor = max(cursor, begin) + word_length
+        prev_right = right
         lines.append(
             f"Dialogue: 0,{_ass_time(left)},{_ass_time(right)},Karaoke,,0,0,0,,"
             r"{\pos(489,1180)}" + " ".join(words_ass)
@@ -171,7 +238,7 @@ def _pov(text, duration, font):
     text = " ".join(text.split())
     if len(text) > 60:
         text = text[:61].rsplit(" ", 1)[0][:60]
-    text = text.translate(str.maketrans({"\\": "＼", "{": "｛", "}": "｝"}))
+    text = text.translate(_ASS_ESCAPE)
     lines = r"\N".join(wrap(text, width=22)[:3])
     style = POV_STYLE.replace("Montserrat Black,92", "Anton,104") if font == "anton" else POV_STYLE
     return (ass_header(style) + f"Dialogue: 0,0:00:00.00,{_ass_time(round(duration * 100))},POV,,0,0,0,,"
@@ -208,7 +275,8 @@ def render_clip(job, hook_index, template, out_path, backgrounds, text=None):
             content = _karaoke(hook.get("words", []), start, duration, font)
         subtitle_path.write_text(content, encoding="utf-8")
         fonts = ":fontsdir=assets/fonts" if (ROOT / "assets/fonts").is_dir() else ""
-        video_filter = ("scale=1080:1920:force_original_aspect_ratio=increase,"
+        video_filter = ("setpts=PTS-STARTPTS,"
+                        "scale=1080:1920:force_original_aspect_ratio=increase,"
                         "crop=1080:1920,setsar=1,fps=30,eq=brightness=-0.08,"
                         f"subtitles={subtitle_path.name}{fonts}")
         if os.getenv("HOOKLAB_SAFEZONE") == "1":
@@ -220,9 +288,9 @@ def render_clip(job, hook_index, template, out_path, backgrounds, text=None):
         command = [
             "ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-filter_threads", "2",
             *video_input, "-i", str(backgrounds[0]),
-            "-ss", str(start), "-i", str(job["song"]), "-t", str(duration),
+            "-i", str(job["song"]), "-t", str(duration),
             "-map", "0:V:0", "-map", "1:a:0", "-vf", video_filter,
-            "-af", audio_filter(duration),
+            "-af", audio_filter(duration, start=start),
         ]
         if original:
             command.append("-shortest")

@@ -135,6 +135,7 @@ function Progress({ job }) {
 
 function HookCard({ hook,index,job,clips,playback,editable,revise }) {
   const [collapsed,setCollapsed]=useState(false)
+  const [editing,setEditing]=useState(false)
   const name=hook.label || hook.type || "Moment"
   const stats=[["Repetiție",hook.repetition],["Energie",hook.energy],["Intrare",hook.contrast]]
   return <article className="card hook-card">
@@ -149,11 +150,17 @@ function HookCard({ hook,index,job,clips,playback,editable,revise }) {
         <span className="label">{label} {Math.round(score)}</span>
         <div className="progress-bar"><span style={{width:Math.max(0,Math.min(100,score))+"%"}} /></div>
       </div>)}</div>
-      <button className="btn primary" disabled={!job.song} type="button"
-        onClick={()=>playback.play("hook-"+index,hook,true)}>{playback.active==="hook-"+index?"■ Oprește":"▶ Ascultă momentul"}</button>
+      <div className="actions hook-actions">
+        <button className="btn primary" disabled={!job.song} type="button"
+          onClick={()=>playback.play("hook-"+index,hook,true)}>{playback.active==="hook-"+index?"■ Oprește":"▶ Ascultă momentul"}</button>
+        {editable && <button className="btn" type="button" onClick={()=>setEditing(v=>!v)}>
+          {editing ? "Închide editorul" : "✎ Editează secvența și versurile"}
+        </button>}
+      </div>
       {clips.length>0 && <ClipGallery clips={clips} job={job} editable={editable} revise={revise} />}
-      {hook.lyrics_status==="error" && <p className="warning">Transcrierea acestui moment a eșuat.</p>}
-      <LyricsEditor item={hook} hookIndex={index} job={job} playback={playback} editable={editable} revise={revise} />
+      {hook.lyrics_status==="error" && <p className="warning">Transcrierea acestui moment a eșuat. Poți adăuga versurile manual mai jos.</p>}
+      <LyricsEditor item={hook} hookIndex={index} job={job} playback={playback} editable={editable} revise={revise}
+        open={editing} onOpenChange={setEditing} />
     </div>
   </article>
 }
@@ -179,7 +186,13 @@ function Results({ job,mode,revise }) {
     <Progress job={job} />
     {playback.error && <p className="warning" role="alert">{playback.error}</p>}
     {hooks.length>0 && <section id="secHooks">
-      <div className="sec-head"><h2 className="display">Momentele</h2>{hasTranscript && <a className="btn" href="#secTranscript">Versurile complete</a>}</div>
+      <div className="sec-head">
+        <div>
+          <h2 className="display">Momentele</h2>
+          {job.identified_by==="shazam" && <p className="label">Identificat prin Shazam: <strong>{job.identified_artist} – {job.identified_title}</strong>{job.lyrics_source ? " · versuri preluate" : ""}</p>}
+        </div>
+        {hasTranscript && <a className="btn" href="#secTranscript">Versurile complete</a>}
+      </div>
       <div className="hook-list">{hooks.map((hook,i)=>{
         const index=hook.index ?? i
         return <HookCard key={index} hook={hook} index={index} job={job}

@@ -2,6 +2,7 @@
 
 import glob
 from functools import lru_cache
+import json
 import os
 import random
 import subprocess
@@ -49,17 +50,16 @@ def _cut_points(beats, start, end):
 
 
 def _first_line(words):
-    """Primul rând de vers: maximum 5 cuvinte, rupt la o pauză mai mare de 0,6 s."""
+    """Primul rând de vers: maximum 5 cuvinte, rupt la pauză > 0,6 s, complet lowercase."""
+    from app.render import _format_lyric_word
+
     line = []
     for w in words or []:
         if line and (len(line) >= MAX_WORDS or w["start"] - line[-1]["end"] > PAUSE):
             break
         line.append(w)
-    return " ".join(w["word"].strip() for w in line).strip()
-
-
-def _ass_escape(text):
-    return text.replace("\\", "").replace("{", "(").replace("}", ")").replace("\n", " ")
+    parts = [_format_lyric_word(w["word"]) for w in line]
+    return " ".join(part for part in parts if part)
 
 
 def _ass_time(t):
@@ -92,7 +92,7 @@ def _rel(path):
 def render_beatcut(job, hook_index, out_path, backgrounds, text=None):
     if not backgrounds:
         raise ValueError("beatcut are nevoie de cel puțin un fundal")
-    from app.render import audio_filter, check_clip, encode
+    from app.render import _format_lyric_line, audio_filter, check_clip, encode
 
     hook = job["hooks"][hook_index]
     start, end = float(hook["start"]), float(hook["end"])
@@ -117,7 +117,7 @@ def render_beatcut(job, hook_index, out_path, backgrounds, text=None):
             segment = bounds[i + 1] - bounds[i]
             offset = random.uniform(0, min(4, max(0, bg_duration - segment - .1)))
             chains.append(f"[bg{i}]trim=start={offset:.3f}:duration={segment:.3f},setpts=PTS-STARTPTS[v{i}]")
-    inputs += ["-ss", f"{start:.3f}", "-t", f"{dur:.3f}", "-i", _rel(job["song"])]
+    inputs += ["-i", _rel(job["song"])]
 
     concat_in = "".join(f"[v{i}]" for i in range(n))
     last = "vc"
@@ -125,9 +125,11 @@ def render_beatcut(job, hook_index, out_path, backgrounds, text=None):
     chains.append("[vc]eq=brightness=-0.08[vdark]")
     last = "vdark"
 
-    # text
+    # text (întotdeauna complet lowercase, fără punctuație marginală)
     if text is None and hook.get("has_vocals", True):
         text = _first_line(hook.get("words"))
+    elif text is not None:
+        text = _format_lyric_line(text)
     ass_path = None
     if text:
         anton = str(job.get("font", "")).lower() == "anton"
@@ -135,7 +137,7 @@ def render_beatcut(job, hook_index, out_path, backgrounds, text=None):
                              0 if anton else -1)
         ass_path = f"tmp_{hook_index}_beatcut_{uuid.uuid4().hex[:8]}.ass"
         line = (f"Dialogue: 0,{_ass_time(0)},{_ass_time(dur)},Default,,0,0,0,,"
-                f"{{\\pos(489,360)}}{_ass_escape(text)}\n")
+                f"{{\\pos(489,360)}}{text}\n")
         with open(os.path.join(ROOT, ass_path), "w", encoding="utf-8") as f:
             f.write(header + line)
         chains.append(f"[{last}]subtitles={ass_path}:fontsdir=assets/fonts[vtxt]")
@@ -146,7 +148,7 @@ def render_beatcut(job, hook_index, out_path, backgrounds, text=None):
                       ":color=red@0.8:t=4[vbox]")
         last = "vbox"
 
-    chains.append(f"[{len(by_input)}:a]{audio_filter(dur)}[a]")
+    chains.append(f"[{len(by_input)}:a]{audio_filter(dur, start=start)}[a]")
     filter_complex = ";".join(chains)
 
     out_abs = out_path if os.path.isabs(out_path) else os.path.join(ROOT, out_path)

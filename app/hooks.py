@@ -15,8 +15,8 @@ MIN_DURATION = 30
 SIM_PRAG = 0.8
 HOOK_TYPES = (
     ("refren", "Refren", "karaoke"),
-    ("crestere", "Creștere", "beatcut"),
-    ("distinct", "Moment distinct", "pov"),
+    ("crestere", "Drop", "beatcut"),
+    ("distinct", "Build-up", "pov"),
 )
 
 
@@ -98,10 +98,27 @@ def _select(starts, length, measure, score, contrast, similarity):
     return chorus, growth, growth_start
 
 
+def _waveform(rms, bars=180):
+    """Downsample RMS envelope into 0..100 integer bars for the visual audio scrubber."""
+    if rms is None or len(rms) == 0:
+        return []
+    count = min(bars, len(rms))
+    peaks = np.array([float(chunk.max()) for chunk in np.array_split(rms, count) if len(chunk)], dtype=float)
+    if len(peaks) == 0:
+        return []
+    scale = float(np.percentile(peaks, 98))
+    if scale <= 1e-9:
+        scale = float(peaks.max())
+    if scale <= 1e-9:
+        return [0] * len(peaks)
+    normalized = np.clip(np.round(peaks / scale * 100.0), 0, 100).astype(int)
+    return normalized.tolist()
+
+
 def _analyse(mp3_path):
     audio, sr = librosa.load(mp3_path, sr=SAMPLE_RATE, mono=True)
     duration = len(audio) / sr
-    result = {"hooks": [], "beats": [], "downbeats": [], "duration": round(duration, 2)}
+    result = {"hooks": [], "beats": [], "downbeats": [], "waveform": [], "duration": round(duration, 2)}
     if duration < MIN_DURATION:
         # Rounding must not move a rejected track across the pipeline's cutoff.
         result["duration"] = min(result["duration"], MIN_DURATION - 0.01)
@@ -182,7 +199,7 @@ def _analyse(mp3_path):
         hook_type, label, suggested = HOOK_TYPES[index]
         reason = (
             f"Secțiune repetată, cu repetitivitate {repetition[candidate]:.1f}/10.",
-            f"Creștere de energie, cu contrast {contrast[candidate]:.1f}/10.",
+            f"Drop: energia sare brusc, cu contrast {contrast[candidate]:.1f}/10.",
             f"Moment distinct, cu energie {energy[candidate]:.1f}/10.",
         )[index]
         result["hooks"].append({
@@ -204,6 +221,7 @@ def _analyse(mp3_path):
         })
     result["beats"] = np.round(beats, 2).tolist()
     result["downbeats"] = np.round(downbeats, 2).tolist()
+    result["waveform"] = _waveform(rms)
     return result, [growth_sim[chorus], similarities[chorus, distinct], growth_sim[distinct]]
 
 
@@ -215,28 +233,34 @@ def find_hooks(mp3_path):
 
 def refine_hooks(hooks, words_by_hook, downbeats):
     """Align clip starts to downbeats and retain complete timed words."""
+    edge_tol = 0.05
     refined = []
     for index, hook in enumerate(hooks):
         words = words_by_hook[index] if index < len(words_by_hook) else []
         start = hook["start"]
         end = hook["end"]
-        if any(word["start"] < start < word["end"] for word in words):
+        if any(word["start"] < start - edge_tol and start < word["end"] for word in words):
             previous = max((beat for beat in downbeats if beat < start), default=None)
             other_hooks = refined + hooks[index + 1:]
             proposed_end = previous + hook["duration"] if previous is not None else None
             if previous is not None and all(proposed_end <= other["start"] + 1e-8
                                             or previous >= other["end"] - 1e-8 for other in other_hooks):
                 start, end = previous, proposed_end
-        selected = [
-            {**word, "start": round(word["start"], 2), "end": round(word["end"], 2)}
-            for word in words
-            if word["start"] >= start and word["end"] <= end + 1e-8
-        ]
+        r_start = round(start, 2)
+        r_end = round(end, 2)
+        r_duration = round(r_end - r_start, 2)
+        selected = []
+        for word in words:
+            if word["start"] >= r_start - edge_tol and word["end"] <= r_end + edge_tol:
+                w_start = round(max(r_start, word["start"]), 2)
+                w_end = round(min(r_end, word["end"]), 2)
+                if w_end > w_start:
+                    selected.append({**word, "start": w_start, "end": w_end})
         refined.append({
             **hook,
-            "start": round(start, 2),
-            "end": round(end, 2),
-            "duration": round(hook["duration"], 2),
+            "start": r_start,
+            "end": r_end,
+            "duration": r_duration,
             "words": selected,
             "has_vocals": len(selected) >= 4,
         })
