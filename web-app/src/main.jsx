@@ -137,19 +137,20 @@ function HookCard({ hook,index,job,clips,playback,editable,revise }) {
   const [collapsed,setCollapsed]=useState(false)
   const [editing,setEditing]=useState(false)
   const name=hook.label || hook.type || "Moment"
-  const stats=[["Repetiție",hook.repetition],["Energie",hook.energy],["Intrare",hook.contrast]]
+  const stats=[["Repetiție",hook.repetition],["Energie",hook.energy],["Contrast",hook.contrast]]
   return <article className="card hook-card">
     <button className="hook-head" type="button" aria-expanded={!collapsed} onClick={()=>setCollapsed(value=>!value)}>
       <span><strong>{name}</strong><span className="label">{time(hook.start)} — {time(hook.end)}
         {hook.bars ? " · "+hook.bars+" măsuri" : ""}{hook.suggested ? " · "+hook.suggested : ""}</span></span>
-      <span className="hook-score">{hook.score ?? ""}<small>{collapsed?"＋":"−"}</small></span>
+      <span className="hook-score">{Number.isFinite(hook.score) && <>{hook.score.toFixed(1)}<small>/10</small></>}<small aria-hidden="true">{collapsed?"▸":"▾"}</small></span>
     </button>
     <div hidden={collapsed}>
       {hook.reason && <p>{hook.reason}</p>}
       <div className="hook-stats">{stats.filter(([,score])=>Number.isFinite(score)).map(([label,score])=><div key={label}>
-        <span className="label">{label} {Math.round(score)}</span>
-        <div className="progress-bar"><span style={{width:Math.max(0,Math.min(100,score))+"%"}} /></div>
+        <span className="label">{label} {score.toFixed(1)}/10</span>
+        <div className="progress-bar"><span style={{width:Math.max(0,Math.min(100,score*10))+"%"}} /></div>
       </div>)}</div>
+      {Number.isFinite(hook.score) && <p className="label">Scor total = 50% repetiție + 30% energie + 20% contrast. Se scad 3 puncte în primele sau ultimele 10 secunde.</p>}
       <div className="actions hook-actions">
         <button className="btn primary" disabled={!job.song} type="button"
           onClick={()=>playback.play("hook-"+index,hook,true)}>{playback.active==="hook-"+index?"■ Oprește":"▶ Ascultă momentul"}</button>
@@ -189,7 +190,6 @@ function Results({ job,mode,revise }) {
       <div className="sec-head">
         <div>
           <h2 className="display">Momentele</h2>
-          {job.identified_by==="shazam" && <p className="label">Identificat prin Shazam: <strong>{job.identified_artist} – {job.identified_title}</strong>{job.lyrics_source ? " · versuri preluate" : ""}</p>}
         </div>
         {hasTranscript && <a className="btn" href="#secTranscript">Versurile complete</a>}
       </div>

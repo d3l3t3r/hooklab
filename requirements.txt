@@ -11,6 +11,5 @@ uvicorn[standard]
 python-multipart
 python-dotenv
 anthropic
-shazamio
 # demucs NU se instalează implicit (e oprit în aplicație și poate schimba versiunea de torch).
 # Doar dacă e nevoie: pip install demucs, apoi verifici din nou testul cu placa video.

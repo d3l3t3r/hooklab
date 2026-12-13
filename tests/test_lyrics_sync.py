@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 import numpy as np
 
-from app import beatcut, history, hooks, lyrics, lyrics_web, pipeline, render, server, shazam_id
+from app import beatcut, history, hooks, lyrics, pipeline, render, server
 
 
 def _parse_ass_time(stamp):
@@ -143,7 +143,9 @@ class LowercaseAndKaraokeSyncTests(unittest.TestCase):
         captured.clear()
         with patch.object(render, "encode", side_effect=fake_encode), \
              patch.object(render, "check_clip", return_value=None), \
-             patch.object(beatcut, "_duration_at", return_value=12.0):
+             patch.object(beatcut, "_duration_at", return_value=12.0), \
+             patch.object(beatcut, "os", wraps=os) as beatcut_os:
+            beatcut_os.stat.return_value = os.stat(__file__)
             beatcut.render_beatcut(job, 0, "outputs/dummy_bc.mp4", ["assets/backgrounds/sad/sad_01.mp4"])
         bc_cmd = captured[0]
         bc_song_i = bc_cmd.index("assets/songs/hackstage.mp3")
@@ -212,52 +214,12 @@ class LyricsAlignmentAndHooksTests(unittest.TestCase):
         self.assertEqual(refined[0]["words"][1]["end"], 126.18)
         self.assertEqual(refined[0]["duration"], round(refined[0]["end"] - refined[0]["start"], 2))
 
-    def test_lyrics_web_parses_underscore_separator_and_vertical_noise(self):
-        artist, title = lyrics_web._guess("", "", "The Motans _ 1000 RPM_Vertical.mp4")
-        self.assertEqual(artist, "The Motans")
-        self.assertEqual(title, "1000 RPM")
-
     def test_waveform_normalizes_to_0_100_range(self):
         rms = np.linspace(0.0, 1.0, 500)
         wf = hooks._waveform(rms, bars=180)
         self.assertEqual(len(wf), 180)
         self.assertTrue(all(isinstance(v, int) and 0 <= v <= 100 for v in wf))
         self.assertEqual(wf[-1], 100)
-
-    def test_shazam_identify_handles_disabled_and_errors_silently(self):
-        with patch.dict(os.environ, {"HOOKLAB_SHAZAM": "0"}):
-            self.assertIsNone(shazam_id.identify_song("assets/songs/hackstage.mp3", 120))
-        self.assertIsNone(shazam_id.identify_song("nu_exista_deloc.mp3", 120))
-
-    def test_web_lyrics_shazam_first_then_fallback(self):
-        with TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            outputs = root / "outputs"
-            job_dir = outputs / "shazam1"
-            job_dir.mkdir(parents=True)
-            song = job_dir / "song.mp3"
-            song.write_bytes(b"fake-mp3")
-            state = root / "state" / "history.sqlite3"
-            with patch.object(pipeline, "ROOT", root), \
-                 patch.object(pipeline, "OUTPUTS", outputs), \
-                 patch.object(history, "_DB", state):
-                job_data = pipeline.new_job("shazam1", "outputs/shazam1/song.mp3", None, "", "", "auto", "auto")
-                job_data["duration"] = 180.0
-                pipeline.write_job("shazam1", job_data)
-                job = pipeline._Job("shazam1")
-                with patch.object(shazam_id, "identify_song",
-                                  return_value={"artist": "The Motans", "title": "1000 RPM", "shazam_id": "1"}), \
-                     patch.object(lyrics_web, "find_lyrics",
-                                  return_value={"text": "o mie de rotatii", "synced": "[00:10.00] o mie",
-                                                "artist": "The Motans", "title": "1000 RPM", "id": 42}) as find:
-                    path = pipeline._web_lyrics(job, job.snapshot(), "outputs/shazam1")
-                self.assertEqual(path, "outputs/shazam1/lyrics.txt")
-                self.assertTrue((job_dir / "synced.lrc").is_file())
-                snap = pipeline.read_job("shazam1")
-                self.assertEqual(snap["artist"], "The Motans")
-                self.assertEqual(snap["title"], "1000 RPM")
-                self.assertEqual(snap["identified_by"], "shazam")
-                find.assert_called_once_with("The Motans", "1000 RPM", "", 180.0)
 
     def test_edit_hook_selective_regeneration_skips_pov_on_lyrics_only_edit(self):
         with TemporaryDirectory() as tmp:
